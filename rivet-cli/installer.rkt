@@ -631,7 +631,11 @@
                            "configured dmg background does not exist"
                            "background" (project-dmg-background project)
                            "source" background))
-  (define scratch (project-path project ".rivet" "installer"))
+  (define scratch-root (project-path project ".rivet" "installer"))
+  (make-directory* scratch-root)
+  ;; A prior DiskImages helper may still hold the old backing file.
+  ;; Never reuse its pathname for another image creation.
+  (define scratch (make-temporary-file "branded-dmg-~a" 'directory scratch-root))
   (define staging (build-path scratch "dmg-staging"))
   (define staging-app (build-path staging (file-name-from-path app)))
   (define rw-image (build-path scratch "dmg-rw.dmg"))
@@ -699,8 +703,9 @@
       (run! 'create-installer! (find-executable-path "sync")))
     (detach!))
   (convert-released-dmg! hdiutil rw-image output)
-  (delete-optional! rw-image)
-  (delete-directory/files staging)
+  ;; Only remove the workspace after verified detach and conversion.
+  ;; On failure preserve it for inspection rather than deleting a mounted image.
+  (delete-directory/files scratch)
   output)
 
 (define (create-linux-installer! project package production?)
