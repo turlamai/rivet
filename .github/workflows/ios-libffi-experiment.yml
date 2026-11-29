@@ -5,10 +5,7 @@ name: Experimental iOS libffi and pb simulator
 # Hello/typed RPC, and restart. Device signing/Release remain separate gates.
 on:
   pull_request:
-    branches: [feat/mobile-hosts]
-    paths:
-      - 'platform/ios/**'
-      - '.github/workflows/ios-libffi-experiment.yml'
+    branches: [main, feat/mobile-hosts]
   workflow_dispatch:
 
 permissions:
