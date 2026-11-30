@@ -136,7 +136,7 @@ std::string sh_single_quoted(std::string const& value) {
 std::string journal_writer(char const* phase,
                            std::string const& record) {
   return std::string("    ") + phase + ") printf '%s\\n' " +
-         sh_single_quoted(record) + " > \"$RIVET_JOURNAL\" ;;\n";
+         sh_single_quoted(record) + " > \"$rivet_journal_tmp\" ;;\n";
 }
 
 std::string handoff_script(std::string const& application_id,
@@ -184,8 +184,15 @@ std::string handoff_script(std::string const& application_id,
   script += "RIVET_CANDIDATE=\"$7\"\n";
   script += "RIVET_OLD_PID=\"$8\"\n";
   script += "RIVET_LOCK=\"$9\"\n";
-  script += "rivet_write_journal() {\n  case \"$1\" in\n" + writers +
-            "  esac\n}\n";
+  // Publish a complete record by same-directory rename. On interruption,
+  // the previous journal remains readable; never truncate it in place.
+  script += "rivet_write_journal() {\n";
+  script += "  rivet_journal_tmp=$(mktemp \"$RIVET_JOURNAL.tmp.XXXXXX\") || return 1\n";
+  script += "  case \"$1\" in\n" + writers +
+            "    *) false ;;\n"
+            "  esac || { rm -f \"$rivet_journal_tmp\"; return 1; }\n";
+  script += "  mv -fT \"$rivet_journal_tmp\" \"$RIVET_JOURNAL\" || { rm -f \"$rivet_journal_tmp\"; return 1; }\n";
+  script += "}\n";
   script += "rivet_fail() {\n";
   script += "  printf '%s\\n' \"$1\" > \"$RIVET_FAILURE\"\n";
   script += "  exit 1\n";
