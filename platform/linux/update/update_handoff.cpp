@@ -210,7 +210,13 @@ std::string handoff_script(std::string const& application_id,
   script += "rivet_rollback() {\n";
   script += "  rivet_phase rollback-started\n";
   script += "  if [ -f \"$RIVET_BACKUP\" ]; then\n";
-  script += "    mv -fT \"$RIVET_BACKUP\" \"$RIVET_TARGET\" || rivet_rollback_failed\n";
+  // If replacement never happened, both paths still name the same inode.
+  // GNU mv rejects same-file renames; remove only the redundant backup.
+  script += "    if [ \"$RIVET_BACKUP\" -ef \"$RIVET_TARGET\" ]; then\n";
+  script += "      rm -f \"$RIVET_BACKUP\" || rivet_rollback_failed\n";
+  script += "    else\n";
+  script += "      mv -fT \"$RIVET_BACKUP\" \"$RIVET_TARGET\" || rivet_rollback_failed\n";
+  script += "    fi\n";
   script += "  elif [ -f \"$RIVET_EMPTY\" ]; then\n";
   script += "    rm -f \"$RIVET_TARGET\" \"$RIVET_EMPTY\" || rivet_rollback_failed\n";
   script += "  else\n";
