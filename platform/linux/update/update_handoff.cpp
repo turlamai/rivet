@@ -136,7 +136,7 @@ std::string sh_single_quoted(std::string const& value) {
 std::string journal_writer(char const* phase,
                            std::string const& record) {
   return std::string("    ") + phase + ") printf '%s\\n' " +
-         sh_single_quoted(record) + " > \"$RIVET_JOURNAL\" ;;\n";
+         sh_single_quoted(record) + " > \"$rivet_journal_tmp\" ;;\n";
 }
 
 std::string handoff_script(std::string const& application_id,
@@ -184,11 +184,38 @@ std::string handoff_script(std::string const& application_id,
   script += "RIVET_CANDIDATE=\"$7\"\n";
   script += "RIVET_OLD_PID=\"$8\"\n";
   script += "RIVET_LOCK=\"$9\"\n";
-  script += "rivet_write_journal() {\n  case \"$1\" in\n" + writers +
-            "  esac\n}\n";
+  // Publish a complete record by same-directory rename. On interruption,
+  // the previous journal remains readable; never truncate it in place.
+  script += "rivet_write_journal() {\n";
+  script += "  rivet_journal_tmp=$(mktemp \"$RIVET_JOURNAL.tmp.XXXXXX\") || return 1\n";
+  script += "  case \"$1\" in\n" + writers +
+            "    *) false ;;\n"
+            "  esac || { rm -f \"$rivet_journal_tmp\"; return 1; }\n";
+  script += "  mv -fT \"$rivet_journal_tmp\" \"$RIVET_JOURNAL\" || { rm -f \"$rivet_journal_tmp\"; return 1; }\n";
+  script += "}\n";
   script += "rivet_fail() {\n";
   script += "  printf '%s\\n' \"$1\" > \"$RIVET_FAILURE\"\n";
   script += "  exit 1\n";
+  script += "}\n";
+  // Check each journal transition before performing the next mutation.
+  script += "rivet_phase() {\n";
+  script += "  rivet_write_journal \"$1\" || rivet_fail journal-write-failed\n";
+  script += "}\n";
+  script += "rivet_rollback_failed() {\n";
+  script += "  rivet_write_journal rollback-failed || rivet_fail journal-write-failed\n";
+  script += "  rivet_fail rollback-failed\n";
+  script += "}\n";
+  script += "rivet_rollback() {\n";
+  script += "  rivet_phase rollback-started\n";
+  script += "  if [ -f \"$RIVET_BACKUP\" ]; then\n";
+  script += "    mv -fT \"$RIVET_BACKUP\" \"$RIVET_TARGET\" || rivet_rollback_failed\n";
+  script += "  elif [ -f \"$RIVET_EMPTY\" ]; then\n";
+  script += "    rm -f \"$RIVET_TARGET\" \"$RIVET_EMPTY\" || rivet_rollback_failed\n";
+  script += "  else\n";
+  script += "    rivet_rollback_failed\n";
+  script += "  fi\n";
+  script += "  rivet_phase rolled-back\n";
+  script += "  rm -f \"$RIVET_JOURNAL\" || rivet_fail journal-cleanup-failed\n";
   script += "}\n";
   // The detached helper owns the lock, not the exiting application.
   // Use an advisory kernel lock on a stable inode; never unlink a live lock.
@@ -210,7 +237,7 @@ std::string handoff_script(std::string const& application_id,
   script += "  rm -rf \"$RIVET_STAGING\" || rivet_fail staging-cleanup-failed\n";
   script += "}\n";
   script += "rivet_preflight\n";
-  script += "rivet_write_journal prepared\n";
+  script += "rivet_phase prepared\n";
   script += "rivet_n=0\n";
   script += "while kill -0 \"$RIVET_OLD_PID\" 2>/dev/null; do\n";
   script += "  if [ \"$rivet_n\" -ge " + std::to_string(
@@ -223,12 +250,12 @@ std::string handoff_script(std::string const& application_id,
   script += "  sleep 1\n";
   script += "  rivet_n=$((rivet_n + 1))\n";
   script += "done\n";
-  script += "rivet_write_journal installing\n";
-  script += "mkdir -p \"$RIVET_STAGING\"\n";
+  script += "rivet_phase installing\n";
+  script += "mkdir -p \"$RIVET_STAGING\" || rivet_fail staging-failed\n";
   script += "cp \"$RIVET_CANDIDATE\" "
             "\"$RIVET_STAGING/application.AppImage\" || rivet_fail "
             "staging-failed\n";
-  script += "chmod 755 \"$RIVET_STAGING/application.AppImage\"\n";
+  script += "chmod 755 \"$RIVET_STAGING/application.AppImage\" || rivet_fail staging-failed\n";
   script += "RIVET_ACTUAL=$(sha256sum \"$RIVET_STAGING/application.AppImage\" "
             "2>/dev/null | cut -d' ' -f1)\n";
   script += "if [ \"$RIVET_ACTUAL\" != " + sh_single_quoted(artifact_sha256) +
@@ -239,53 +266,37 @@ std::string handoff_script(std::string const& application_id,
   script += "  mv -f \"$RIVET_TARGET\" \"$RIVET_BACKUP\" || rivet_fail "
             "replace-backup-failed\n";
   script += "else\n";
-  script += "  printf 'no previous installation\\n' > \"$RIVET_EMPTY\"\n";
+  script += "  printf 'no previous installation\\n' > \"$RIVET_EMPTY\" || rivet_fail backup-marker-failed\n";
   script += "fi\n";
   script += "if ! mv -f \"$RIVET_STAGING/application.AppImage\" "
             "\"$RIVET_TARGET\"; then\n";
   script += "  if [ " +
             std::string(rollback_allowed ? "'1' = '1'" : "'0' = '1'") +
             " ]; then\n";
-  script += "    rivet_write_journal rollback-started\n";
-  script += "    if [ -f \"$RIVET_BACKUP\" ]; then\n";
-  script += "      rm -f \"$RIVET_TARGET\"\n";
-  script += "      mv -f \"$RIVET_BACKUP\" \"$RIVET_TARGET\"\n";
-  script += "    elif [ -f \"$RIVET_EMPTY\" ]; then\n";
-  script += "      rm -f \"$RIVET_TARGET\" \"$RIVET_EMPTY\"\n";
-  script += "    fi\n";
-  script += "    rivet_write_journal rolled-back\n";
-  script += "    rm -f \"$RIVET_JOURNAL\"\n";
+  script += "    rivet_rollback\n";
   script += "  fi\n";
   script += "  rivet_fail replace-install-failed\n";
   script += "fi\n";
-  script += "rivet_write_journal installed\n";
-  script += "rivet_write_journal restarting\n";
+  script += "rivet_phase installed\n";
+  script += "rivet_phase restarting\n";
   script += "\"$RIVET_TARGET\"" + arguments + " 9>&- </dev/null &\n";
   script += "RIVET_NEW_PID=$!\n";
-  script += "rivet_write_journal restarted\n";
-  script += "rivet_write_journal checking\n";
+  script += "rivet_phase restarted\n";
+  script += "rivet_phase checking\n";
   script += "sleep " + std::to_string(settle_seconds) + "\n";
   script += "if kill -0 \"$RIVET_NEW_PID\" 2>/dev/null; then\n";
-  script += "  rivet_write_journal healthy\n";
-  script += "  rivet_write_journal committing\n";
-  script += "  rm -f \"$RIVET_BACKUP\" \"$RIVET_EMPTY\"\n";
-  script += "  rivet_write_journal committed\n";
-  script += "  rm -f \"$RIVET_JOURNAL\"\n";
+  script += "  rivet_phase healthy\n";
+  script += "  rivet_phase committing\n";
+  script += "  rm -f \"$RIVET_BACKUP\" \"$RIVET_EMPTY\" || rivet_fail commit-cleanup-failed\n";
+  script += "  rivet_phase committed\n";
+  script += "  rm -f \"$RIVET_JOURNAL\" || rivet_fail journal-cleanup-failed\n";
   script += "  printf '%s\\n' committed > \"${RIVET_FAILURE%/*}/success.txt\"\n";
   script += "  exit 0\n";
   script += "fi\n";
   script += "if [ " +
             std::string(rollback_allowed ? "'1' = '1'" : "'0' = '1'") +
             " ]; then\n";
-  script += "  rivet_write_journal rollback-started\n";
-  script += "  if [ -f \"$RIVET_BACKUP\" ]; then\n";
-  script += "    rm -f \"$RIVET_TARGET\"\n";
-  script += "    mv -f \"$RIVET_BACKUP\" \"$RIVET_TARGET\"\n";
-  script += "  elif [ -f \"$RIVET_EMPTY\" ]; then\n";
-  script += "    rm -f \"$RIVET_TARGET\" \"$RIVET_EMPTY\"\n";
-  script += "  fi\n";
-  script += "  rivet_write_journal rolled-back\n";
-  script += "  rm -f \"$RIVET_JOURNAL\"\n";
+  script += "  rivet_rollback\n";
   script += "  rivet_fail replacement-unhealthy\n";
   script += "else\n";
   script += "  rivet_fail replacement-unhealthy-rollback-forbidden\n";
