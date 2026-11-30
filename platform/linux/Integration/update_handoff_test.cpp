@@ -577,6 +577,72 @@ int main() {
   write_executable(old_appimage, old_payload);
   write_executable(new_appimage, replacement_payload);
 
+  // Kill the detached handoff after backup creation but before replacing
+  // the executable. A subsequent update must preserve the unresolved
+  // journal and both names of the original executable.
+  {
+    auto const bin = workspace / "interrupted-replace-bin";
+    std::filesystem::create_directories(bin);
+    auto const probe = workspace / "handoff-interrupted";
+    write_executable(bin / "mv",
+        "#!/bin/sh\n"
+        "case \"$2\" in *.rivet-staging/application.AppImage)\n"
+        "  if [ \"$3\" -ef \"$3.rivet-backup\" ] && [ -x \"$3\" ]; then\n"
+        "    kill -KILL \"$PPID\" || exit 81\n"
+        "    printf interrupted > '" + probe.string() + "'\n"
+        "  fi\n"
+        "  exit 82;;\n"
+        "esac\n"
+        "exec /bin/mv \"$@\"\n");
+    auto const old_path = std::string(std::getenv("PATH"));
+    auto const injected_path = bin.string() + ":" + old_path;
+    assert(::setenv("PATH", injected_path.c_str(), 1) == 0);
+    AppImageHandoffOptions options;
+    options.version = "2.0.0";
+    options.artifact_sha256 = digest;
+    options.settle_seconds = 1;
+    options.rollback_allowed = false;
+    auto const child = launch_from_child(new_appimage, old_appimage, options, 10, 0);
+    assert(::setenv("PATH", old_path.c_str(), 1) == 0);
+    for (int n = 0; n < 200 && read_text(probe) != "interrupted"; ++n) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    assert(read_text(probe) == "interrupted");
+    auto const backup = std::filesystem::path(old_appimage.string() + ".rivet-backup");
+    auto const journal = journal_for(old_appimage);
+    auto const previous_journal = read_text(journal);
+    assert(previous_journal.find("\"phase\":\"installing\"") != std::string::npos);
+    assert(std::filesystem::equivalent(old_appimage, backup));
+    assert(read_text(old_appimage) == old_payload);
+    assert(::access(old_appimage.c_str(), X_OK) == 0);
+    auto const attempt = find_attempt(child);
+    assert(attempt && !std::filesystem::exists(*attempt / "success.txt"));
+
+    // Wait for the killed helper and its last child to release their lease.
+    // A busy response is safe; retry only until the unresolved journal is seen.
+    bool recovery_required = false;
+    for (int n = 0; n < 5 && !recovery_required; ++n) {
+      auto const retry = launch_from_child(new_appimage, old_appimage, options, 10, 0);
+      auto const outcome = wait_for_outcome(retry, old_appimage, 30);
+      assert(outcome.failure == "transaction-busy" ||
+             outcome.failure == "recovery-required");
+      recovery_required = outcome.failure == "recovery-required";
+      if (!recovery_required) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    assert(recovery_required);
+    assert(read_text(journal) == previous_journal);
+    assert(std::filesystem::equivalent(old_appimage, backup));
+    assert(read_text(old_appimage) == old_payload);
+    // Fixture cleanup, not an automatic production recovery.
+    std::filesystem::remove(backup);
+    std::filesystem::remove(journal);
+    std::filesystem::remove_all(bin);
+  }
+
+  scratch_workspace();
+  write_executable(old_appimage, old_payload);
+  write_executable(new_appimage, replacement_payload);
+
   // With rollback forbidden by signed policy the failing replacement stays
   // in place and the marker names the policy.
   {
