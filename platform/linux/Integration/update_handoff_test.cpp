@@ -326,6 +326,43 @@ int main() {
   write_executable(old_appimage, old_payload);
   write_executable(new_appimage, replacement_payload);
 
+  // Fail publication of the installing journal, after prepared succeeded.
+  // The previous complete record and original installation must survive.
+  {
+    auto const bin = workspace / "journal-fault-bin";
+    std::filesystem::create_directories(bin);
+    write_executable(bin / "mv",
+        "#!/bin/sh\n"
+        "case \"$2\" in *.rivet-handoff-journal.tmp.*)\n"
+        "  if grep -q '\"phase\":\"installing\"' \"$2\"; then exit 74; fi;;\n"
+        "esac\n"
+        "exec /bin/mv \"$@\"\n");
+    auto const old_path = std::string(std::getenv("PATH"));
+    auto const injected_path = bin.string() + ":" + old_path;
+    assert(::setenv("PATH", injected_path.c_str(), 1) == 0);
+    AppImageHandoffOptions options;
+    options.version = "2.0.0";
+    options.artifact_sha256 = digest;
+    options.settle_seconds = 1;
+    auto const child = launch_from_child(new_appimage, old_appimage, options, 10, 0);
+    assert(::setenv("PATH", old_path.c_str(), 1) == 0);
+    auto const outcome = wait_for_outcome(child, old_appimage, 30);
+    assert(outcome.failure == "journal-write-failed");
+    assert(read_text(old_appimage) == old_payload);
+    assert(!std::filesystem::exists(old_appimage.string() + ".rivet-backup"));
+    auto const journal = read_text(journal_for(old_appimage));
+    assert(journal.find("\"phase\":\"prepared\"") != std::string::npos);
+    assert(journal.size() > 2 && journal.front() == '{' &&
+           journal.substr(journal.size() - 2) == "}\n");
+    assert(!std::filesystem::exists(outcome.attempt / "success.txt"));
+    std::filesystem::remove(journal_for(old_appimage));
+    std::filesystem::remove_all(bin);
+  }
+
+  scratch_workspace();
+  write_executable(old_appimage, old_payload);
+  write_executable(new_appimage, replacement_payload);
+
   // With rollback forbidden by signed policy the failing replacement stays
   // in place and the marker names the policy.
   {
