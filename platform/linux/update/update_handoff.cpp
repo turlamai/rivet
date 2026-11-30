@@ -191,7 +191,9 @@ std::string handoff_script(std::string const& application_id,
   script += "  case \"$1\" in\n" + writers +
             "    *) false ;;\n"
             "  esac || { rm -f \"$rivet_journal_tmp\"; return 1; }\n";
+  script += "  sync -- \"$rivet_journal_tmp\" || { rm -f \"$rivet_journal_tmp\"; return 1; }\n";
   script += "  mv -fT \"$rivet_journal_tmp\" \"$RIVET_JOURNAL\" || { rm -f \"$rivet_journal_tmp\"; return 1; }\n";
+  script += "  sync -- \"${RIVET_JOURNAL%/*}\" || return 1\n";
   script += "}\n";
   script += "rivet_fail() {\n";
   script += "  printf '%s\\n' \"$1\" > \"$RIVET_FAILURE\"\n";
@@ -214,8 +216,10 @@ std::string handoff_script(std::string const& application_id,
   script += "  else\n";
   script += "    rivet_rollback_failed\n";
   script += "  fi\n";
+  script += "  sync -- \"${RIVET_TARGET%/*}\" || rivet_rollback_failed\n";
   script += "  rivet_phase rolled-back\n";
   script += "  rm -f \"$RIVET_JOURNAL\" || rivet_fail journal-cleanup-failed\n";
+  script += "  sync -- \"${RIVET_JOURNAL%/*}\" || rivet_fail journal-cleanup-sync-failed\n";
   script += "}\n";
   // The detached helper owns the lock, not the exiting application.
   // Use an advisory kernel lock on a stable inode; never unlink a live lock.
@@ -262,13 +266,18 @@ std::string handoff_script(std::string const& application_id,
             " ]; then\n";
   script += "  rivet_fail candidate-mismatch\n";
   script += "fi\n";
+  script += "sync -- \"$RIVET_STAGING/application.AppImage\" || rivet_fail staging-sync-failed\n";
   script += "if [ -f \"$RIVET_TARGET\" ]; then\n";
   script += "  mv -f \"$RIVET_TARGET\" \"$RIVET_BACKUP\" || rivet_fail "
             "replace-backup-failed\n";
   script += "else\n";
   script += "  printf 'no previous installation\\n' > \"$RIVET_EMPTY\" || rivet_fail backup-marker-failed\n";
   script += "fi\n";
-  script += "if ! mv -f \"$RIVET_STAGING/application.AppImage\" "
+  script += "if [ -f \"$RIVET_EMPTY\" ]; then\n";
+  script += "  sync -- \"$RIVET_EMPTY\" || rivet_fail backup-sync-failed\n";
+  script += "fi\n";
+  script += "sync -- \"${RIVET_TARGET%/*}\" || rivet_fail backup-sync-failed\n";
+  script += "if ! mv -fT \"$RIVET_STAGING/application.AppImage\" "
             "\"$RIVET_TARGET\"; then\n";
   script += "  if [ " +
             std::string(rollback_allowed ? "'1' = '1'" : "'0' = '1'") +
@@ -277,6 +286,7 @@ std::string handoff_script(std::string const& application_id,
   script += "  fi\n";
   script += "  rivet_fail replace-install-failed\n";
   script += "fi\n";
+  script += "sync -- \"$RIVET_STAGING\" \"${RIVET_TARGET%/*}\" || rivet_fail install-sync-failed\n";
   script += "rivet_phase installed\n";
   script += "rivet_phase restarting\n";
   script += "\"$RIVET_TARGET\"" + arguments + " 9>&- </dev/null &\n";
@@ -288,8 +298,10 @@ std::string handoff_script(std::string const& application_id,
   script += "  rivet_phase healthy\n";
   script += "  rivet_phase committing\n";
   script += "  rm -f \"$RIVET_BACKUP\" \"$RIVET_EMPTY\" || rivet_fail commit-cleanup-failed\n";
+  script += "  sync -- \"${RIVET_TARGET%/*}\" || rivet_fail commit-sync-failed\n";
   script += "  rivet_phase committed\n";
   script += "  rm -f \"$RIVET_JOURNAL\" || rivet_fail journal-cleanup-failed\n";
+  script += "  sync -- \"${RIVET_JOURNAL%/*}\" || rivet_fail journal-cleanup-sync-failed\n";
   script += "  printf '%s\\n' committed > \"${RIVET_FAILURE%/*}/success.txt\"\n";
   script += "  exit 0\n";
   script += "fi\n";
