@@ -237,7 +237,7 @@ std::string handoff_script(std::string const& application_id,
   script += "  rm -rf \"$RIVET_STAGING\" || rivet_fail staging-cleanup-failed\n";
   script += "}\n";
   script += "rivet_preflight\n";
-  script += "rivet_write_journal prepared\n";
+  script += "rivet_phase prepared\n";
   script += "rivet_n=0\n";
   script += "while kill -0 \"$RIVET_OLD_PID\" 2>/dev/null; do\n";
   script += "  if [ \"$rivet_n\" -ge " + std::to_string(
@@ -250,7 +250,7 @@ std::string handoff_script(std::string const& application_id,
   script += "  sleep 1\n";
   script += "  rivet_n=$((rivet_n + 1))\n";
   script += "done\n";
-  script += "rivet_write_journal installing\n";
+  script += "rivet_phase installing\n";
   script += "mkdir -p \"$RIVET_STAGING\" || rivet_fail staging-failed\n";
   script += "cp \"$RIVET_CANDIDATE\" "
             "\"$RIVET_STAGING/application.AppImage\" || rivet_fail "
@@ -277,12 +277,12 @@ std::string handoff_script(std::string const& application_id,
   script += "  fi\n";
   script += "  rivet_fail replace-install-failed\n";
   script += "fi\n";
-  script += "rivet_write_journal installed\n";
-  script += "rivet_write_journal restarting\n";
+  script += "rivet_phase installed\n";
+  script += "rivet_phase restarting\n";
   script += "\"$RIVET_TARGET\"" + arguments + " 9>&- </dev/null &\n";
   script += "RIVET_NEW_PID=$!\n";
-  script += "rivet_write_journal restarted\n";
-  script += "rivet_write_journal checking\n";
+  script += "rivet_phase restarted\n";
+  script += "rivet_phase checking\n";
   script += "sleep " + std::to_string(settle_seconds) + "\n";
   script += "if kill -0 \"$RIVET_NEW_PID\" 2>/dev/null; then\n";
   script += "  rivet_phase healthy\n";
