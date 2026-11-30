@@ -470,6 +470,43 @@ int main() {
   write_executable(old_appimage, old_payload);
   write_executable(new_appimage, replacement_payload);
 
+  // The replacement is running, but cleanup has not been durably
+  // committed. A failed directory flush must leave the committing record.
+  {
+    auto const bin = workspace / "commit-sync-fault-bin";
+    std::filesystem::create_directories(bin);
+    write_executable(bin / "sync",
+        "#!/bin/sh\n"
+        "if [ \"$#\" -eq 2 ] && [ -f \"$2/old.AppImage.rivet-handoff-journal\" ]; then\n"
+        "  j=\"$2/old.AppImage.rivet-handoff-journal\"\n"
+        "  if grep -q '\"phase\":\"committing\"' \"$j\" &&\n"
+        "     [ ! -e \"$2/old.AppImage.rivet-backup\" ]; then exit 78; fi\n"
+        "fi\n"
+        "exec /bin/sync \"$@\"\n");
+    auto const old_path = std::string(std::getenv("PATH"));
+    auto const injected_path = bin.string() + ":" + old_path;
+    assert(::setenv("PATH", injected_path.c_str(), 1) == 0);
+    AppImageHandoffOptions options;
+    options.version = "2.0.0";
+    options.artifact_sha256 = digest;
+    options.settle_seconds = 1;
+    auto const child = launch_from_child(new_appimage, old_appimage, options, 10, 0);
+    assert(::setenv("PATH", old_path.c_str(), 1) == 0);
+    auto const outcome = wait_for_outcome(child, old_appimage, 30);
+    assert(outcome.failure == "commit-sync-failed");
+    assert(read_text(old_appimage) == replacement_payload);
+    assert(read_text(journal_for(old_appimage)).find("\"phase\":\"committing\"") !=
+           std::string::npos);
+    assert(!std::filesystem::exists(outcome.attempt / "success.txt"));
+    // Reset the test fixture only; do not perform recovery in production.
+    std::filesystem::remove(journal_for(old_appimage));
+    std::filesystem::remove_all(bin);
+  }
+
+  scratch_workspace();
+  write_executable(old_appimage, old_payload);
+  write_executable(new_appimage, replacement_payload);
+
   // With rollback forbidden by signed policy the failing replacement stays
   // in place and the marker names the policy.
   {
