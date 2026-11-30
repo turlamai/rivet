@@ -268,8 +268,12 @@ std::string handoff_script(std::string const& application_id,
   script += "fi\n";
   script += "sync -- \"$RIVET_STAGING/application.AppImage\" || rivet_fail staging-sync-failed\n";
   script += "if [ -f \"$RIVET_TARGET\" ]; then\n";
-  script += "  mv -f \"$RIVET_TARGET\" \"$RIVET_BACKUP\" || rivet_fail "
+  // Preserve the launch path until the staged candidate atomically replaces
+  // it. Both names are siblings on the same filesystem; the backup is a
+  // hard link to the previous inode, not a destructive move.
+  script += "  ln -T -- \"$RIVET_TARGET\" \"$RIVET_BACKUP\" || rivet_fail "
             "replace-backup-failed\n";
+  script += "  sync -- \"$RIVET_BACKUP\" || rivet_fail backup-sync-failed\n";
   script += "else\n";
   script += "  printf 'no previous installation\\n' > \"$RIVET_EMPTY\" || rivet_fail backup-marker-failed\n";
   script += "fi\n";
