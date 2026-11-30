@@ -507,6 +507,76 @@ int main() {
   write_executable(old_appimage, old_payload);
   write_executable(new_appimage, replacement_payload);
 
+  // An unsupported or failed backup link must leave the original executable
+  // untouched and preserve the journal for explicit recovery.
+  {
+    auto const bin = workspace / "link-fault-bin";
+    std::filesystem::create_directories(bin);
+    write_executable(bin / "ln", "#!/bin/sh\nexit 79\n");
+    auto const old_path = std::string(std::getenv("PATH"));
+    auto const injected_path = bin.string() + ":" + old_path;
+    assert(::setenv("PATH", injected_path.c_str(), 1) == 0);
+    AppImageHandoffOptions options;
+    options.version = "2.0.0";
+    options.artifact_sha256 = digest;
+    options.settle_seconds = 1;
+    auto const child = launch_from_child(new_appimage, old_appimage, options, 10, 0);
+    assert(::setenv("PATH", old_path.c_str(), 1) == 0);
+    auto const outcome = wait_for_outcome(child, old_appimage, 30);
+    assert(outcome.failure == "replace-backup-failed");
+    assert(read_text(old_appimage) == old_payload);
+    assert(::access(old_appimage.c_str(), X_OK) == 0);
+    assert(!std::filesystem::exists(old_appimage.string() + ".rivet-backup"));
+    assert(read_text(journal_for(old_appimage)).find("\"phase\":\"installing\"") !=
+           std::string::npos);
+    assert(!std::filesystem::exists(outcome.attempt / "success.txt"));
+    std::filesystem::remove(journal_for(old_appimage));
+    std::filesystem::remove_all(bin);
+  }
+
+  scratch_workspace();
+  write_executable(old_appimage, old_payload);
+  write_executable(new_appimage, replacement_payload);
+
+  // Fail only the candidate rename. Observe that the old executable and
+  // its backup still share an inode immediately before replacement.
+  {
+    auto const bin = workspace / "replace-fault-bin";
+    std::filesystem::create_directories(bin);
+    auto const probe = workspace / "same-inode-observed";
+    write_executable(bin / "mv",
+        "#!/bin/sh\n"
+        "case \"$2\" in *.rivet-staging/application.AppImage)\n"
+        "  if [ \"$3\" -ef \"$3.rivet-backup\" ] && [ -x \"$3\" ]; then\n"
+        "    printf observed > '" + probe.string() + "'\n"
+        "  fi\n"
+        "  exit 80;;\n"
+        "esac\n"
+        "exec /bin/mv \"$@\"\n");
+    auto const old_path = std::string(std::getenv("PATH"));
+    auto const injected_path = bin.string() + ":" + old_path;
+    assert(::setenv("PATH", injected_path.c_str(), 1) == 0);
+    AppImageHandoffOptions options;
+    options.version = "2.0.0";
+    options.artifact_sha256 = digest;
+    options.settle_seconds = 1;
+    auto const child = launch_from_child(new_appimage, old_appimage, options, 10, 0);
+    assert(::setenv("PATH", old_path.c_str(), 1) == 0);
+    auto const outcome = wait_for_outcome(child, old_appimage, 30);
+    assert(outcome.failure == "replace-install-failed");
+    assert(read_text(probe) == "observed");
+    assert(read_text(old_appimage) == old_payload);
+    assert(::access(old_appimage.c_str(), X_OK) == 0);
+    assert(!std::filesystem::exists(old_appimage.string() + ".rivet-backup"));
+    assert(!std::filesystem::exists(journal_for(old_appimage)));
+    assert(!std::filesystem::exists(outcome.attempt / "success.txt"));
+    std::filesystem::remove_all(bin);
+  }
+
+  scratch_workspace();
+  write_executable(old_appimage, old_payload);
+  write_executable(new_appimage, replacement_payload);
+
   // With rollback forbidden by signed policy the failing replacement stays
   // in place and the marker names the policy.
   {
