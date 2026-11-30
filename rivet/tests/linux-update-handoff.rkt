@@ -45,10 +45,21 @@
                            "replacement-unhealthy-rollback-forbidden"
                            "failure.txt"
                            "mv -f \\\"$RIVET_TARGET\\\" \\\"$RIVET_BACKUP\\\""
-                           "mv -f \\\"$RIVET_STAGING/application.AppImage\\\""))])
+                           "mv -fT \\\"$RIVET_STAGING/application.AppImage\\\""))])
   (check-true (string-contains? source required)
               (format "Linux handoff lost required lifecycle step: ~a"
                       required)))
+
+;; Guard the durability barriers as well as the atomic rename contract.
+(for ([required (in-list '("sync -- \\\"$rivet_journal_tmp\\\""
+                           "sync -- \\\"$RIVET_STAGING/application.AppImage\\\""
+                           "staging-sync-failed"
+                           "backup-sync-failed"
+                           "install-sync-failed"
+                           "commit-sync-failed"
+                           "journal-cleanup-sync-failed"))])
+  (check-true (string-contains? source required)
+              (format "Linux handoff lost durability barrier: ~a" required)))
 
 ;; Journal phases stay aligned with rivet/distribution's schema-1 install
 ;; journal so recovery tooling can consume an interrupted handoff.
