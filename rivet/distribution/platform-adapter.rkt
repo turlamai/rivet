@@ -392,6 +392,15 @@
        "an unfinished installation must be recovered before starting another"
        "backup" backup)))
 
+  ;; Linux AppImage replacement uses the same GNU sync file/directory
+  ;; barriers as the detached native handoff. Other adapters keep their
+  ;; existing behavior. Errors propagate instead of reporting success.
+  (define (sync-appimage! . paths)
+    (when (eq? installer 'appimage)
+      (define sync-program (find-executable-path "sync"))
+      (unless (and sync-program (apply system* sync-program "--" paths))
+        (error 'platform-update "AppImage persistence barrier failed"))))
+
   (define (install downloaded-input)
     (unless (equal? (normalize-target 'platform-update-install downloaded-input)
                     downloaded)
@@ -415,6 +424,7 @@
            [(targz) (stage-targz! snapshot staging-root)]
            [(appimage) (stage-appimage! snapshot staging-root)]))))
     (verifier staged-payload)
+    (sync-appimage! staged-payload staging-root)
     (if (path-present? target)
         (cond
           [(eq? installer 'appimage)
@@ -430,9 +440,15 @@
         (call-with-output-file no-previous-marker
           #:exists 'error
           (lambda (out) (display "no previous installation\n" out))))
+    (when (eq? installer 'appimage)
+      (if (file-exists? backup)
+          (sync-appimage! backup (path-only backup))
+          (sync-appimage! no-previous-marker (path-only no-previous-marker))))
     (rename-file-or-directory staged-payload target (eq? installer 'appimage))
+    (sync-appimage! staging-root (path-only target))
     (when (directory-exists? staging-root)
-      (delete-directory/files staging-root)))
+      (delete-directory/files staging-root))
+    (sync-appimage! (path-only target)))
 
   (define (rollback)
     ;; Idempotent in every interruption window. Neither marker existing means
@@ -460,14 +476,16 @@
       [(file-exists? no-previous-marker)
        (when (path-present? target) (remove-path! target))
        (delete-file no-previous-marker)])
-    (when (path-present? staging-root) (remove-path! staging-root)))
+    (when (path-present? staging-root) (remove-path! staging-root))
+    (sync-appimage! (path-only target) (path-only backup)))
 
   (define (commit)
     ;; Cleanup is deliberately idempotent: recovery may repeat it after the
     ;; filesystem side effect and before the committed phase is durable.
     (when (path-present? backup) (remove-path! backup))
     (when (file-exists? no-previous-marker) (delete-file no-previous-marker))
-    (when (path-present? staging-root) (remove-path! staging-root)))
+    (when (path-present? staging-root) (remove-path! staging-root))
+    (sync-appimage! (path-only target) (path-only backup)))
 
   (platform-installation
    (make-install-plan candidate downloaded
