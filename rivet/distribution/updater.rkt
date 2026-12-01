@@ -570,7 +570,12 @@
                       "install transaction journal is malformed"
                       "journal" path
                       "detail" (exn-message e)))])
-    (call-with-input-file path read-json)))
+    (call-with-input-file path
+      (lambda (in)
+        (define record (read-json in))
+        (unless (eof-object? (read-json in))
+          (error 'install-journal "unexpected trailing journal content"))
+        record))))
 
 (define (journal-phase record)
   (define value (and (hash? record) (hash-ref record 'phase #f)))
@@ -578,10 +583,11 @@
   (and (memq phase install-journal-phases) phase))
 
 (define (journal-matches-plan? record plan)
-  (and (hash? record)
+  (define phase (journal-phase record))
+  (and phase
+       (hash? record)
        (equal? (hash-ref record 'schema #f) install-journal-schema)
-       (equal? record
-               (install-journal-record plan (journal-phase record)))))
+       (equal? record (install-journal-record plan phase))))
 
 (define (delete-install-journal! path)
   (when (file-exists? path)
