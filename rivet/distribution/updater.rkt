@@ -609,9 +609,10 @@
   ;; transport. A restart callback must return after starting the replacement;
   ;; the health check decides when that replacement is ready to commit.
   (record-install-phase! plan journal-path 'prepared)
-  (with-handlers ([exn:fail?
-                   (lambda (e)
-                     (rollback-after-failure! plan journal-path e))])
+  (define restart-result
+    (with-handlers ([exn:fail?
+                     (lambda (e)
+                       (rollback-after-failure! plan journal-path e))])
     (record-install-phase! plan journal-path 'installing)
     ((install-plan-install plan) (install-plan-downloaded-path plan))
     (record-install-phase! plan journal-path 'installed)
@@ -622,11 +623,15 @@
     (unless (health-check)
       (error 'execute-install-plan! "installed update failed its health check"))
     (record-install-phase! plan journal-path 'healthy)
-    (record-install-phase! plan journal-path 'committing)
-    (commit)
-    (record-install-phase! plan journal-path 'committed)
-    (when journal-path (delete-install-journal! journal-path))
     restart-result))
+  ;; The health gate has passed. Commit may already have removed the old
+  ;; payload before throwing, so never route commit/cleanup errors to rollback.
+  ;; With a journal, recovery can retry the idempotent commit operation.
+  (record-install-phase! plan journal-path 'committing)
+  (commit)
+  (record-install-phase! plan journal-path 'committed)
+  (when journal-path (delete-install-journal! journal-path))
+  restart-result)
 
 (define (recover-install-plan! plan journal-path #:commit [commit void])
   ;; Recovery is deliberately conservative: a journal describes one exact
