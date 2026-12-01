@@ -312,6 +312,34 @@
       (string->path
        (string-append (path->string preserved-target) ".rivet-backup"))))
 
+    ;; Native handoff evidence must survive a portable AppImage install attempt.
+    (when (eq? platform 'linux)
+      (define native-root (build-path root "native-handoff"))
+      (make-directory native-root)
+      (define native-target (build-path native-root "installed.AppImage"))
+      (define native-archive (build-path native-root "download.AppImage"))
+      (define native-journal
+        (build-path native-root "installed.AppImage.rivet-handoff-journal"))
+      (define portable-journal (build-path native-root "portable.json"))
+      (write-text native-target "old")
+      (write-text native-archive "new")
+      (write-text native-journal "preserve native transaction evidence")
+      (define native-plan
+        (prepare-platform-installation
+         (candidate 'appimage #:archive native-archive) native-archive
+         #:target native-target
+         #:restart (lambda () (error 'test "must not restart"))
+         #:health-check (lambda () (error 'test "must not check health"))
+         #:verify-staged (lambda (_) (error 'test "must not stage"))))
+      (check-exn #rx"unfinished native AppImage transaction"
+                 (lambda ()
+                   (execute-platform-installation! native-plan
+                                                   #:journal-path portable-journal)))
+      (check-equal? (read-text native-target) "old")
+      (check-equal? (read-text native-journal)
+                    "preserve native transaction evidence")
+      (check-false (file-exists? portable-journal)))
+
     ;; Managed installers cannot be smuggled through the portable path.
     (define managed-installer
       (case platform
