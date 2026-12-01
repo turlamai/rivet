@@ -357,7 +357,37 @@
         (check-equal?
          (system*/exit-code flock "-n" "-E" "73" lock-path "true")
          0
-         "native flock must acquire after Racket releases the transaction")))
+         "native flock must acquire after Racket releases the transaction")
+        ;; Hold the lock in a separate native process. Its stdout signals
+        ;; acquisition; closing stdin releases it, including on test failure.
+        (define-values (holder holder-out holder-in holder-err)
+          (subprocess #f #f #f flock "-n" lock-path
+                      "sh" "-c" "printf 'locked\\n'; cat >/dev/null"))
+        (dynamic-wind
+          void
+          (lambda ()
+            (check-not-false (sync/timeout 5 holder-out)
+                             "native lock holder must become ready")
+            (when (sync/timeout 0 holder-out)
+              (check-equal? (read-line holder-out) "locked")
+              (check-exn #rx"another process already owns"
+                         (lambda ()
+                           (call-with-platform-installation-lock
+                            'native-lock-test native-plan
+                            (lambda ()
+                              (error 'test "must not enter native-owned lock")))))))
+          (lambda ()
+            (close-output-port holder-in)
+            (unless (sync/timeout 5 holder)
+              (subprocess-kill holder #t))
+            (subprocess-wait holder)
+            (close-input-port holder-out)
+            (close-input-port holder-err)))
+        (check-equal?
+         (call-with-platform-installation-lock
+          'native-lock-test native-plan (lambda () 'acquired))
+         'acquired
+         "Racket must acquire after native flock releases the transaction")))
 
     ;; Managed installers cannot be smuggled through the portable path.
     (define managed-installer
