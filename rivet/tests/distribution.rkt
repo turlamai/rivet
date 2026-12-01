@@ -510,6 +510,43 @@
     (check-false (file-exists? journal-path)))
   (lambda () (delete-directory/files commit-root)))
 
+;; An exception after irreversible commit cleanup must not invoke rollback.
+(define commit-error-root (make-temporary-file "rivet-commit-error-~a" 'directory))
+(dynamic-wind
+  void
+  (lambda ()
+    (define journal (build-path commit-error-root "transaction.json"))
+    (define backup (build-path commit-error-root "backup"))
+    (define rollbacks 0)
+    (define commits 0)
+    (call-with-output-file backup (lambda (out) (display "old" out)))
+    (define plan
+      (make-install-plan
+       (update-candidate sample-manifest sample-artifact)
+       (build-path commit-error-root "download.msi")
+       #:backup-path backup
+       #:install void
+       #:rollback (lambda () (set! rollbacks (add1 rollbacks)))))
+    (define (commit)
+      (set! commits (add1 commits))
+      (when (file-exists? backup) (delete-file backup))
+      (when (= commits 1) (error 'commit "injected cleanup failure")))
+    (check-exn #rx"injected cleanup failure"
+               (lambda ()
+                 (execute-install-plan! plan #:journal-path journal
+                                        #:commit commit)))
+    (check-equal? rollbacks 0)
+    (check-false (file-exists? backup))
+    (check-equal?
+     (hash-ref (call-with-input-file journal read-json) 'phase)
+     "committing")
+    (check-equal? (recover-install-plan! plan journal #:commit commit)
+                  'committed)
+    (check-equal? commits 2)
+    (check-equal? rollbacks 0)
+    (check-false (file-exists? journal)))
+  (lambda () (delete-directory/files commit-error-root)))
+
 ;; download-update's private copy path streams the payload, enforces the byte
 ;; limit, and reports a useful zero-to-final sequence without flooding the
 ;; callback. A payload larger than the copy buffer makes the cadence assertion
