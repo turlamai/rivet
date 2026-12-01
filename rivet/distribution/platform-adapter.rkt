@@ -429,8 +429,24 @@
     ;; installation had not yet moved or created the target.
     (cond
       [(path-present? backup)
-       (when (path-present? target) (remove-path! target))
-       (rename-file-or-directory backup target)]
+       (cond
+         [(eq? installer 'appimage)
+          ;; A native handoff may retain a hard link to the original file.
+          ;; Refuse ambiguous paths rather than deleting an installation.
+          (unless (and (file-exists? backup)
+                       (not (link-exists? backup))
+                       (or (not (path-present? target))
+                           (and (file-exists? target)
+                                (not (link-exists? target)))))
+            (error 'platform-update-rollback "invalid AppImage backup or target"))
+          (if (and (file-exists? target)
+                   (equal? (file-or-directory-identity target)
+                           (file-or-directory-identity backup)))
+              (delete-file backup)
+              (rename-file-or-directory backup target #t))]
+         [else
+          (when (path-present? target) (remove-path! target))
+          (rename-file-or-directory backup target)])]
       [(file-exists? no-previous-marker)
        (when (path-present? target) (remove-path! target))
        (delete-file no-previous-marker)])
