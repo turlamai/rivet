@@ -389,6 +389,54 @@
          'acquired
          "Racket must acquire after native flock releases the transaction")))
 
+    ;; AppImage replacement must retain the original inode in its backup,
+    ;; and rollback must restore that inode, not just equivalent bytes.
+    (when (eq? platform 'linux)
+      (define atomic-root (build-path root "atomic-appimage"))
+      (make-directory atomic-root)
+      (define target (build-path atomic-root "installed.AppImage"))
+      (define archive (build-path atomic-root "download.AppImage"))
+      (define backup (build-path atomic-root "installed.AppImage.rivet-backup"))
+      (define journal (build-path atomic-root "transaction.json"))
+      (write-text target "original")
+      (write-text archive "replacement")
+      (define old-id (file-or-directory-identity target))
+      (define update (candidate 'appimage #:archive archive))
+      (define plan
+        (prepare-platform-installation
+         update archive
+         #:target target
+         #:restart
+         (lambda ()
+           (check-equal? (read-text target) "replacement")
+           (check-equal? (read-text backup) "original")
+           (check-equal? (file-or-directory-identity backup) old-id)
+           (check-not-equal? (file-or-directory-identity target) old-id)
+           (error 'restart "injected restart failure"))
+         #:health-check (lambda () (error 'test "must not check health"))
+         #:verify-staged void))
+      (check-exn #rx"injected restart failure"
+                 (lambda ()
+                   (execute-platform-installation! plan #:journal-path journal)))
+      (check-equal? (read-text target) "original")
+      (check-equal? (file-or-directory-identity target) old-id)
+      (check-false (file-exists? backup))
+      (check-false (file-exists? journal))
+      ;; The next transaction may reuse the same target after rollback.
+      (define success-plan
+        (prepare-platform-installation
+         update archive
+         #:target target
+         #:restart (lambda () 'restarted)
+         #:health-check (lambda () #t)
+         #:verify-staged void))
+      (check-equal?
+       (execute-platform-installation! success-plan #:journal-path journal)
+       'restarted)
+      (check-equal? (read-text target) "replacement")
+      (check-false (file-exists? backup))
+      (check-false (file-exists? journal)))
+
     ;; Managed installers cannot be smuggled through the portable path.
     (define managed-installer
       (case platform
