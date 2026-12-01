@@ -44,7 +44,7 @@
                            "replacement-unhealthy"
                            "replacement-unhealthy-rollback-forbidden"
                            "failure.txt"
-                           "mv -f \\\"$RIVET_TARGET\\\" \\\"$RIVET_BACKUP\\\""
+                           "ln -T -- \\\"$RIVET_TARGET\\\" \\\"$RIVET_BACKUP\\\""
                            "mv -fT \\\"$RIVET_STAGING/application.AppImage\\\""))])
   (check-true (string-contains? source required)
               (format "Linux handoff lost required lifecycle step: ~a"
