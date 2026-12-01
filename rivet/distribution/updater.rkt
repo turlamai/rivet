@@ -8,6 +8,7 @@
          racket/path
          racket/port
          racket/string
+         racket/system
          "crypto.rkt"
          "manifest.rkt"
          "version.rkt")
@@ -528,10 +529,21 @@
                (normalized-path-string (install-plan-backup-path plan)))
           'phase (symbol->string phase)))
 
+(define (sync-install-journal! path)
+  ;; On Linux, flush the journal inode before publishing its name and the
+  ;; containing directory after rename/unlink. Other systems retain their
+  ;; existing atomic-rename semantics until their durability adapters exist.
+  (when (eq? (system-type 'os) 'unix)
+    (define sync-program (find-executable-path "sync"))
+    (unless (and sync-program (system* sync-program "--" path))
+      (error 'install-journal "journal persistence barrier failed: ~a" path))))
+
 (define (write-install-journal! path record)
-  (make-parent-directory* path)
-  (define temporary (path-add-extension path #".partial"))
-  (when (file-exists? temporary) (delete-file temporary))
+  (define absolute-path (path->complete-path path))
+  (make-parent-directory* absolute-path)
+  ;; Unique same-directory temporary files avoid predictable partial names.
+  (define temporary
+    (make-temporary-file "rivet-journal-~a" #f (path-only absolute-path)))
   (with-handlers ([exn:fail?
                    (lambda (e)
                      (when (file-exists? temporary) (delete-file temporary))
@@ -542,7 +554,9 @@
         (write-json record out)
         (newline out)
         (flush-output out)))
-    (rename-file-or-directory temporary path #t)))
+    (sync-install-journal! temporary)
+    (rename-file-or-directory temporary absolute-path #t)
+    (sync-install-journal! (path-only absolute-path))))
 
 (define (read-install-journal path)
   (unless (file-exists? path)
@@ -570,7 +584,9 @@
                (install-journal-record plan (journal-phase record)))))
 
 (define (delete-install-journal! path)
-  (when (file-exists? path) (delete-file path)))
+  (when (file-exists? path)
+    (delete-file path)
+    (sync-install-journal! (path-only (path->complete-path path)))))
 
 (define (record-install-phase! plan journal-path phase)
   (when journal-path
