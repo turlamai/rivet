@@ -378,6 +378,14 @@
         (lambda (payload) (verify-platform-payload! platform payload))))
 
   (define (preflight)
+    ;; Native AppImage handoff journals are owned by the detached helper.
+    ;; Never overwrite an unresolved native transaction through the portable adapter.
+    (when (and (eq? installer 'appimage)
+               (path-present? (sibling-path target ".rivet-handoff-journal")))
+      (raise-arguments-error
+       'platform-update-install
+       "an unfinished native AppImage transaction requires recovery"
+       "target" target))
     (when (or (path-present? backup) (path-present? no-previous-marker))
       (raise-arguments-error
        'platform-update-install
@@ -443,7 +451,9 @@
                       #:rollback rollback)
    health-check
    commit
-   (sibling-path target ".rivet-update.lock")
+   (sibling-path target (if (eq? installer 'appimage)
+                            ".rivet-handoff-lock.flock"
+                            ".rivet-update.lock"))
    preflight))
 
 (define (execute-platform-installation! installation

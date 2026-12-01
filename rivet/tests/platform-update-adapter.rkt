@@ -6,6 +6,7 @@
          racket/file
          racket/path
          racket/port
+         racket/system
          "../../rivet/distribution.rkt"
          (submod "../../rivet/distribution/platform-adapter.rkt" test-support))
 
@@ -311,6 +312,82 @@
      (directory-exists?
       (string->path
        (string-append (path->string preserved-target) ".rivet-backup"))))
+
+    ;; Native handoff evidence must survive a portable AppImage install attempt.
+    (when (eq? platform 'linux)
+      (define native-root (build-path root "native-handoff"))
+      (make-directory native-root)
+      (define native-target (build-path native-root "installed.AppImage"))
+      (define native-archive (build-path native-root "download.AppImage"))
+      (define native-journal
+        (build-path native-root "installed.AppImage.rivet-handoff-journal"))
+      (define portable-journal (build-path native-root "portable.json"))
+      (write-text native-target "old")
+      (write-text native-archive "new")
+      (write-text native-journal "preserve native transaction evidence")
+      (define native-plan
+        (prepare-platform-installation
+         (candidate 'appimage #:archive native-archive) native-archive
+         #:target native-target
+         #:restart (lambda () (error 'test "must not restart"))
+         #:health-check (lambda () (error 'test "must not check health"))
+         #:verify-staged (lambda (_) (error 'test "must not stage"))))
+      (check-exn #rx"unfinished native AppImage transaction"
+                 (lambda ()
+                   (execute-platform-installation! native-plan
+                                                   #:journal-path portable-journal)))
+      (check-equal? (read-text native-target) "old")
+      (check-equal? (read-text native-journal)
+                    "preserve native transaction evidence")
+      (check-false (file-exists? portable-journal))
+      ;; Probe the actual kernel lock, not merely the shared filename.
+      ;; The native helper uses util-linux flock on this exact sibling path.
+      (define flock (find-executable-path "flock"))
+      (check-not-false flock "Linux AppImage requires flock")
+      (define lock-path
+        (build-path native-root "installed.AppImage.rivet-handoff-lock.flock"))
+      (when flock
+        (call-with-platform-installation-lock
+         'native-lock-test native-plan
+         (lambda ()
+           (check-equal?
+            (system*/exit-code flock "-n" "-E" "73" lock-path "true")
+            73
+            "native flock must reject a Racket-owned transaction")))
+        (check-equal?
+         (system*/exit-code flock "-n" "-E" "73" lock-path "true")
+         0
+         "native flock must acquire after Racket releases the transaction")
+        ;; Hold the lock in a separate native process. Its stdout signals
+        ;; acquisition; closing stdin releases it, including on test failure.
+        (define-values (holder holder-out holder-in holder-err)
+          (subprocess #f #f #f flock "-n" lock-path
+                      "sh" "-c" "printf 'locked\\n'; cat >/dev/null"))
+        (dynamic-wind
+          void
+          (lambda ()
+            (check-not-false (sync/timeout 5 holder-out)
+                             "native lock holder must become ready")
+            (when (sync/timeout 0 holder-out)
+              (check-equal? (read-line holder-out) "locked")
+              (check-exn #rx"another process already owns"
+                         (lambda ()
+                           (call-with-platform-installation-lock
+                            'native-lock-test native-plan
+                            (lambda ()
+                              (error 'test "must not enter native-owned lock")))))))
+          (lambda ()
+            (close-output-port holder-in)
+            (unless (sync/timeout 5 holder)
+              (subprocess-kill holder #t))
+            (subprocess-wait holder)
+            (close-input-port holder-out)
+            (close-input-port holder-err)))
+        (check-equal?
+         (call-with-platform-installation-lock
+          'native-lock-test native-plan (lambda () 'acquired))
+         'acquired
+         "Racket must acquire after native flock releases the transaction")))
 
     ;; Managed installers cannot be smuggled through the portable path.
     (define managed-installer
