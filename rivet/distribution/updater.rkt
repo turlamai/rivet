@@ -8,6 +8,7 @@
          racket/path
          racket/port
          racket/string
+         racket/system
          "crypto.rkt"
          "manifest.rkt"
          "version.rkt")
@@ -528,10 +529,21 @@
                (normalized-path-string (install-plan-backup-path plan)))
           'phase (symbol->string phase)))
 
+(define (sync-install-journal! path)
+  ;; On Linux, flush the journal inode before publishing its name and the
+  ;; containing directory after rename/unlink. Other systems retain their
+  ;; existing atomic-rename semantics until their durability adapters exist.
+  (when (eq? (system-type 'os) 'unix)
+    (define sync-program (find-executable-path "sync"))
+    (unless (and sync-program (system* sync-program "--" path))
+      (error 'install-journal "journal persistence barrier failed: ~a" path))))
+
 (define (write-install-journal! path record)
-  (make-parent-directory* path)
-  (define temporary (path-add-extension path #".partial"))
-  (when (file-exists? temporary) (delete-file temporary))
+  (define absolute-path (path->complete-path path))
+  (make-parent-directory* absolute-path)
+  ;; Unique same-directory temporary files avoid predictable partial names.
+  (define temporary
+    (make-temporary-file "rivet-journal-~a" #f (path-only absolute-path)))
   (with-handlers ([exn:fail?
                    (lambda (e)
                      (when (file-exists? temporary) (delete-file temporary))
@@ -542,7 +554,9 @@
         (write-json record out)
         (newline out)
         (flush-output out)))
-    (rename-file-or-directory temporary path #t)))
+    (sync-install-journal! temporary)
+    (rename-file-or-directory temporary absolute-path #t)
+    (sync-install-journal! (path-only absolute-path))))
 
 (define (read-install-journal path)
   (unless (file-exists? path)
@@ -556,7 +570,12 @@
                       "install transaction journal is malformed"
                       "journal" path
                       "detail" (exn-message e)))])
-    (call-with-input-file path read-json)))
+    (call-with-input-file path
+      (lambda (in)
+        (define record (read-json in))
+        (unless (eof-object? (read-json in))
+          (error 'install-journal "unexpected trailing journal content"))
+        record))))
 
 (define (journal-phase record)
   (define value (and (hash? record) (hash-ref record 'phase #f)))
@@ -564,13 +583,16 @@
   (and (memq phase install-journal-phases) phase))
 
 (define (journal-matches-plan? record plan)
-  (and (hash? record)
+  (define phase (journal-phase record))
+  (and phase
+       (hash? record)
        (equal? (hash-ref record 'schema #f) install-journal-schema)
-       (equal? record
-               (install-journal-record plan (journal-phase record)))))
+       (equal? record (install-journal-record plan phase))))
 
 (define (delete-install-journal! path)
-  (when (file-exists? path) (delete-file path)))
+  (when (file-exists? path)
+    (delete-file path)
+    (sync-install-journal! (path-only (path->complete-path path)))))
 
 (define (record-install-phase! plan journal-path phase)
   (when journal-path
@@ -609,9 +631,10 @@
   ;; transport. A restart callback must return after starting the replacement;
   ;; the health check decides when that replacement is ready to commit.
   (record-install-phase! plan journal-path 'prepared)
-  (with-handlers ([exn:fail?
-                   (lambda (e)
-                     (rollback-after-failure! plan journal-path e))])
+  (define restart-result
+    (with-handlers ([exn:fail?
+                     (lambda (e)
+                       (rollback-after-failure! plan journal-path e))])
     (record-install-phase! plan journal-path 'installing)
     ((install-plan-install plan) (install-plan-downloaded-path plan))
     (record-install-phase! plan journal-path 'installed)
@@ -622,11 +645,15 @@
     (unless (health-check)
       (error 'execute-install-plan! "installed update failed its health check"))
     (record-install-phase! plan journal-path 'healthy)
-    (record-install-phase! plan journal-path 'committing)
-    (commit)
-    (record-install-phase! plan journal-path 'committed)
-    (when journal-path (delete-install-journal! journal-path))
     restart-result))
+  ;; The health gate has passed. Commit may already have removed the old
+  ;; payload before throwing, so never route commit/cleanup errors to rollback.
+  ;; With a journal, recovery can retry the idempotent commit operation.
+  (record-install-phase! plan journal-path 'committing)
+  (commit)
+  (record-install-phase! plan journal-path 'committed)
+  (when journal-path (delete-install-journal! journal-path))
+  restart-result)
 
 (define (recover-install-plan! plan journal-path #:commit [commit void])
   ;; Recovery is deliberately conservative: a journal describes one exact
