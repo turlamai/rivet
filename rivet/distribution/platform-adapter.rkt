@@ -443,7 +443,9 @@
                       #:rollback rollback)
    health-check
    commit
-   (sibling-path target ".rivet-update.lock")
+   (sibling-path target (if (eq? installer 'appimage)
+                            ".rivet-handoff-lock.flock"
+                            ".rivet-update.lock"))
    preflight))
 
 (define (execute-platform-installation! installation
