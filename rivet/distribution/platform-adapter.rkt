@@ -416,11 +416,21 @@
            [(appimage) (stage-appimage! snapshot staging-root)]))))
     (verifier staged-payload)
     (if (path-present? target)
-        (rename-file-or-directory target backup)
+        (cond
+          [(eq? installer 'appimage)
+           ;; Keep the old executable reachable until the atomic replacement.
+           ;; GNU ln -T refuses directory destinations; never fall back to a
+           ;; destructive rename when hard links are unavailable.
+           (unless (and (file-exists? target) (not (link-exists? target)))
+             (error 'platform-update-install "invalid AppImage target"))
+           (define ln (find-executable-path "ln"))
+           (unless (and ln (system* ln "-T" "--" target backup))
+             (error 'platform-update-install "cannot create AppImage hard-link backup"))]
+          [else (rename-file-or-directory target backup)])
         (call-with-output-file no-previous-marker
           #:exists 'error
           (lambda (out) (display "no previous installation\n" out))))
-    (rename-file-or-directory staged-payload target)
+    (rename-file-or-directory staged-payload target (eq? installer 'appimage))
     (when (directory-exists? staging-root)
       (delete-directory/files staging-root)))
 
