@@ -418,6 +418,35 @@
                  (recover-install-plan! mismatched-plan journal-path)))
     (check-true (file-exists? journal-path))
 
+    ;; Invalid journal contents must never invoke the recovery callbacks
+    ;; or erase evidence, even when the leading record matches the plan.
+    (define original-record (call-with-input-file journal-path read-json))
+    (define (replace-record! record [trailing ""])
+      (call-with-output-file journal-path
+        #:exists 'truncate/replace
+        (lambda (out)
+          (write-json record out)
+          (newline out)
+          (display trailing out))))
+    (replace-record! original-record "{}")
+    (check-exn #rx"malformed"
+               (lambda ()
+                 (recover-install-plan! interrupted-plan journal-path)))
+    (check-false recovery-rolled-back?)
+    (check-true (file-exists? journal-path))
+    (replace-record! (hash-set original-record 'phase "unknown-phase"))
+    (check-exn #rx"does not match the plan"
+               (lambda ()
+                 (recover-install-plan! interrupted-plan journal-path)))
+    (check-false recovery-rolled-back?)
+    (check-true (file-exists? journal-path))
+    (replace-record! (hash-set original-record 'phase 123))
+    (check-exn #rx"does not match the plan"
+               (lambda ()
+                 (recover-install-plan! interrupted-plan journal-path)))
+    (check-false recovery-rolled-back?)
+    (check-true (file-exists? journal-path))
+    (replace-record! original-record "\n  \n")
     (check-equal? (recover-install-plan! interrupted-plan journal-path)
                   'rolled-back)
     (check-true recovery-rolled-back?)
