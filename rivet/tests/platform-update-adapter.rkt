@@ -6,6 +6,7 @@
          racket/file
          racket/path
          racket/port
+         racket/system
          "../../rivet/distribution.rkt"
          (submod "../../rivet/distribution/platform-adapter.rkt" test-support))
 
@@ -338,7 +339,25 @@
       (check-equal? (read-text native-target) "old")
       (check-equal? (read-text native-journal)
                     "preserve native transaction evidence")
-      (check-false (file-exists? portable-journal)))
+      (check-false (file-exists? portable-journal))
+      ;; Probe the actual kernel lock, not merely the shared filename.
+      ;; The native helper uses util-linux flock on this exact sibling path.
+      (define flock (find-executable-path "flock"))
+      (check-not-false flock "Linux AppImage requires flock")
+      (define lock-path
+        (build-path native-root "installed.AppImage.rivet-handoff-lock.flock"))
+      (when flock
+        (call-with-platform-installation-lock
+         'native-lock-test native-plan
+         (lambda ()
+           (check-equal?
+            (system*/exit-code flock "-n" "-E" "73" lock-path "true")
+            73
+            "native flock must reject a Racket-owned transaction")))
+        (check-equal?
+         (system*/exit-code flock "-n" "-E" "73" lock-path "true")
+         0
+         "native flock must acquire after Racket releases the transaction")))
 
     ;; Managed installers cannot be smuggled through the portable path.
     (define managed-installer
