@@ -18,6 +18,8 @@
 // compile embedded_backend.cpp; the Windows and Linux platform builds do.
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -52,6 +54,8 @@ struct EmbeddedRuntimeConfig {
   std::wstring dll_dir;
   std::size_t max_pending_requests{1024};
   DiagnosticSink diagnostic_sink{default_diagnostic_sink()};
+  // Optional default response deadline, measured after successful write.
+  std::optional<std::chrono::milliseconds> response_timeout;
 };
 
 struct PendingCall {
@@ -100,9 +104,10 @@ using EmbeddedChannelFactory = std::function<EmbeddedChannel()>;
 //   * one reader thread resolves native futures and receives RPC completions.
 //   * completion handlers are not UI-thread-affine: normal replies run them on
 //     the reader thread, while immediate submission/shutdown failures can run
-//     them on the initiating/shutdown thread. Always dispatch before touching
+//     them on the initiating/shutdown thread or deadline worker. Always dispatch before touching
 //     UI objects.
 //   * event handlers run on the reader thread and require the same UI dispatch.
+//   * handlers must not call stop() or destroy the backend from a worker thread.
 //   * completion/event handler exceptions are isolated from the transport loop.
 //   * no Racket value crosses either native thread boundary.
 class EmbeddedBackendCore {
@@ -144,6 +149,8 @@ class EmbeddedBackendCore {
                       Value::List arguments);
   void racket_main(std::unique_ptr<ServerEndpoints> server) noexcept;
   void reader_main() noexcept;
+  void deadline_main() noexcept;
+  void wake_deadlines();
   void accept_hello(Frame const& frame);
   void deliver_event(Value value) noexcept;
   void set_ready_exception(std::exception_ptr error) noexcept;
@@ -158,6 +165,9 @@ class EmbeddedBackendCore {
   std::unique_ptr<Transport> transport_;
   std::thread racket_thread_;
   std::thread reader_thread_;
+  std::thread deadline_thread_;
+  std::mutex deadline_mutex_;
+  std::condition_variable deadline_cv_;
   BackendCompletionRegistry<Value, CallResult, CompletionHandler> completions_;
   EventHandler event_handler_;
   std::atomic<bool> running_{false};
