@@ -15,6 +15,7 @@ namespace rivet::linux_runtime {
 // Windows-only dll_dir field of the shared config is ignored here.
 using RacketRuntimeConfig = detail::EmbeddedRuntimeConfig;
 using PendingCall = detail::PendingCall;
+using RPCResponseTimeout = detail::RPCResponseTimeout;
 using CallResult = detail::CallResult;
 using CompletionHandler = detail::CompletionHandler;
 using EventHandler = detail::EventHandler;
