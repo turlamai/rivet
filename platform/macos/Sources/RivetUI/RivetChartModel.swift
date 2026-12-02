@@ -26,11 +26,20 @@ public struct RivetChartSeriesModel: Sendable, Equatable {
     }
 
     public mutating func apply(_ batch: RivetChartBatch.Batch) -> ApplyOutcome {
-        if batch.firstIndex + UInt64(batch.samples.count) <= watermark {
+        let (end, overflow) = batch.firstIndex.addingReportingOverflow(UInt64(batch.samples.count))
+        // A malformed range cannot advance the watermark. Request recovery
+        // through the existing gap path rather than adding a public enum case.
+        guard !overflow else { return .gap }
+        if end <= watermark {
             return .stale
         }
         guard batch.firstIndex <= watermark else { return .gap }
         let skip = Int(watermark - batch.firstIndex)
+        var previous = samples.last?.tsNs
+        for sample in batch.samples[skip...] {
+            if let previous, sample.tsNs <= previous { return .gap }
+            previous = sample.tsNs
+        }
         for index in skip..<batch.samples.count {
             append(batch.samples[index])
         }
