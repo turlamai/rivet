@@ -3,6 +3,7 @@
 #include <cassert>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -108,6 +109,27 @@ void test_model_apply_states() {
   assert(model.newest_ts() == 4);
 }
 
+void test_rejected_batch_is_atomic() {
+  SeriesModel model(2);
+  model.ApplyBatch(MakeBatch({{1, 10}, {2, 20}}, 0));
+  for (auto const& batch : {MakeBatch({{3, 30}, {3, 40}}, 2),
+                            MakeBatch({{3, 30}}, std::numeric_limits<std::uint64_t>::max())}) {
+    bool threw = false;
+    try {
+      model.ApplyBatch(batch);
+    } catch (std::runtime_error const&) {
+      threw = true;
+    }
+    assert(threw);
+    assert(model.watermark() == 2);
+    assert(model.size() == 2);
+    assert(model.newest_ts() == 2);
+  }
+  assert(model.ApplyBatch(MakeBatch({{3, 30}}, 2)) ==
+         SeriesModel::ApplyResult::appended);
+  assert(model.watermark() == 3);
+}
+
 void test_model_window() {
   SeriesModel model;
   model.ApplyBatch(MakeBatch({{0, 0}, {100, 1}, {200, 2}, {10000, 3}}, 0));
@@ -148,6 +170,7 @@ int main() {
   test_rejects_malformed();
   test_model_apply_states();
   test_model_window();
+  test_rejected_batch_is_atomic();
   test_model_trim_and_reset();
   return 0;
 }
