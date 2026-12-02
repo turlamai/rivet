@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require (only-in waybill/packaging/license default-license-notice text->rtf)
+(require (prefix-in wb: waybill/packaging/msi)
+         (only-in waybill/packaging/license default-license-notice text->rtf)
          racket/file
          racket/format
          racket/list
@@ -272,13 +273,7 @@
 ;; extension cache, so the matching extension versions are installed on
 ;; demand right before the build.
 (define (ensure-wix-extensions! who wix)
-  (define version-output
-    (with-output-to-string (lambda () (system* wix "--version"))))
-  (define version-match (regexp-match #px"^[0-9]+\\.[0-9]+\\.[0-9]+" version-output))
-  (define version (and version-match (car version-match)))
-  (for ([extension (in-list '("WixToolset.UI.wixext" "WixToolset.Util.wixext"))])
-    (run! who wix "extension" "add" "-g"
-          (if version (string-append extension "/" version) extension))))
+  (wb:ensure-wix-extensions! wix))
 
 (define (create-windows-installer! project package production?)
   (define wix (or (find-executable-path "wix")
@@ -299,10 +294,7 @@
                         (project-version project)
                         architecture)))
   (ensure-wix-extensions! 'create-installer! wix)
-  (run! 'create-installer! wix "build" "-arch" architecture
-        "-ext" "WixToolset.UI.wixext"
-        "-ext" "WixToolset.Util.wixext"
-        "-o" (path->string output) (path->string source))
+  (wb:build-msi! source output #:architecture architecture #:wix wix)
   (when production?
     (sign-windows-production! output (load-windows-production-signing)))
   output)
