@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Regenerate the standalone iOS typed Swift client from the actual project schema, without desktop companion transport imports; removed iOS hosts remain removed.
+
 - Reuse Keel 0.4 SemVer precedence (new minimum dependency), correcting numeric-like alphanumeric prerelease ordering while retaining Rivet channel policy, argument errors, JSON feeds and native installer handoff policy.
 
 ### Changed

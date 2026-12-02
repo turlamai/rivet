@@ -79,6 +79,7 @@
       ;; every build and made the release freshness gate demand files
       ;; nobody consumes in single-platform products.
       (define macos-host (project-path project "macos-host"))
+      (define ios-host (project-path project "ios-host"))
       (define windows-host (project-path project "windows"))
       (define linux-host (project-path project "linux"))
       (append
@@ -87,6 +88,16 @@
                                      "GeneratedBackend.swift")
                        (parameterize ([current-swift-codable-types codable-types])
                          (generate-swift rpcs events states records enums device-rpcs
+                                         module-name entry-name display-name version build
+                                         identifier release-channel))))
+           '())
+       ;; Standalone iOS consumes the local embedded client, not the
+       ;; desktop companion/device transport extensions.
+       (if (directory-exists? ios-host)
+           (list (cons (build-path ios-host "Sources" "RivetHost"
+                                   "GeneratedBackend.swift")
+                       (parameterize ([current-swift-codable-types codable-types])
+                         (generate-swift rpcs events states records enums '()
                                          module-name entry-name display-name version build
                                          identifier release-channel))))
            '())
