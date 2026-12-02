@@ -242,6 +242,8 @@ int main(int argc, char** argv) {
     config.module_name = "backend";
     config.entry_symbol = "start";
     config.max_pending_requests = 32;
+    // Exercise the actual deadline worker in the existing roundtrip run.
+    config.response_timeout = std::chrono::seconds(5);
 
     std::mutex diagnostics_mutex;
     std::vector<rivet::DiagnosticRecord> diagnostics;
@@ -268,6 +270,27 @@ int main(int argc, char** argv) {
     rivet::linux_runtime::Backend backend(std::move(config));
     backend.start();
     progress("backend started");
+
+    progress("checking automatic RPC response timeout");
+    auto expired = backend.request("wait-for-cancel", {});
+    if (expired.result.wait_for(std::chrono::seconds(15)) != std::future_status::ready) {
+      throw std::runtime_error("native deadline worker did not complete the request");
+    }
+    bool timed_out = false;
+    try {
+      (void)expired.result.get();
+    } catch (std::runtime_error const& error) {
+      timed_out = std::string(error.what()) == "Rivet RPC response timeout";
+    }
+    if (!timed_out) {
+      throw std::runtime_error("automatic RPC timeout returned the wrong outcome");
+    }
+    auto recovered = backend.call("increment", {rivet::Value(std::int64_t{41})});
+    if (recovered.wait_for(std::chrono::seconds(15)) != std::future_status::ready ||
+        expect_int(recovered.get(), "increment after timeout") != 42) {
+      throw std::runtime_error("RPC did not recover after timeout");
+    }
+
 
     auto increment = backend.call(
         "increment", rivet::Value::List{rivet::Value(std::int64_t{41})});
