@@ -121,6 +121,12 @@ if(RIVET_BUILD_TESTS)
   rivet_enable_test_assertions(rivet_backend_completion_registry_test)
   add_test(NAME rivet_backend_completion_registry_test COMMAND rivet_backend_completion_registry_test)
 
+  add_executable(rivet_request_deadline_queue_test tests/request_deadline_queue_test.cpp)
+  target_link_libraries(rivet_request_deadline_queue_test PRIVATE rivet_protocol)
+  target_compile_features(rivet_request_deadline_queue_test PRIVATE cxx_std_17)
+  rivet_enable_test_assertions(rivet_request_deadline_queue_test)
+  add_test(NAME rivet_request_deadline_queue_test COMMAND rivet_request_deadline_queue_test)
+
   add_executable(rivet_chart_batch_test tests/chart_batch_test.cpp)
   target_link_libraries(rivet_chart_batch_test PRIVATE rivet_protocol)
   target_compile_features(rivet_chart_batch_test PRIVATE cxx_std_17)
