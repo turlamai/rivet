@@ -5,7 +5,8 @@
 ;; directory — no root privileges, no distro-specific macros (no %dist tag,
 ;; so one rpm validates on any rpm-based distribution).
 
-(require racket/file
+(require waybill/packaging/rpm
+         racket/file
          racket/format
          racket/path
          racket/string
@@ -16,14 +17,6 @@
 (provide rpm-installer-path
          write-rpm-spec!
          create-rpm!)
-
-(define (run! who executable . arguments)
-  (unless executable (raise-arguments-error who "required executable was not found"))
-  (unless (apply system* executable arguments)
-    (raise-arguments-error who
-                            "external command failed"
-                            "executable" executable
-                            "arguments" arguments)))
 
 (define (rpm-installer-path project)
   (project-path
@@ -132,32 +125,7 @@
   (define spec (build-path spec-dir (string-append name ".spec")))
   (write-rpm-spec! project spec)
   (define output (rpm-installer-path project))
-  (make-directory* (path-only output))
-  ;; rpmbuild otherwise uses /var/lib/rpm, which a normal user cannot create
-  ;; or write. Keep the rpmdb inside the project's topdir so packaging works
-  ;; without root on a machine that has never initialized an RPM database.
-  (define rpmdb (build-path topdir "rpmdb"))
-  (make-directory* rpmdb)
-  (run! 'create-rpm! rpmbuild
-        "-bb"
-        (string-append "--define=_topdir " (path->string topdir))
-        (string-append "--define=_dbpath " (path->string rpmdb))
-        (string-append "--define=_rpmdir " (path->string (project-path project "dist")))
-        (string-append "--define=_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm")
-        (path->string spec))
-  (when (file-exists? output) (delete-file output))
-  (define built
-    (build-path (project-path project "dist")
-                (format "~a-~a-~a~a.~a.rpm"
-                        (rpm-package-name project)
-                        (project-version project)
-                        (project-build project)
-                        (rpm-release-suffix project)
-                        (rpm-architecture))))
-  (unless (file-exists? built)
-    (error 'create-rpm! "rpmbuild did not produce the expected rpm" built))
-  (rename-file-or-directory built output #t)
-  output)
+  (build-rpm! staged spec output #:rpmbuild rpmbuild))
 
 (module+ test-support
   (provide write-rpm-spec!
