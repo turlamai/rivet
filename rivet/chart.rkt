@@ -117,6 +117,15 @@
              (modulo (+ (chart-series-head series) size -1) capacity)))
       (define tail-ts
         (and tail-index (vector-ref (chart-series-ts series) tail-index)))
+      ;; Validate the complete batch before overwriting any live ring slot.
+      (for/fold ([previous tail-ts]) ([sample (in-list samples)])
+        (define ts (car sample))
+        (when (and previous (<= ts previous))
+          (raise-arguments-error 'chart-series-append!
+                                 "timestamps must be strictly increasing"
+                                 "offending-timestamp" ts
+                                 "series-tail-timestamp" previous))
+        ts)
       (let loop ([remaining samples]
                  [size size]
                  [tail-ts tail-ts]
@@ -205,8 +214,9 @@
             (modulo (+ (chart-series-head series) (- position oldest-live)) capacity))
           (cons (vector-ref (chart-series-ts series) ring-index)
                 (vector-ref (chart-series-val series) ring-index))))
+      (define batch (chart-batch-encode samples first-index))
       (set-chart-series-drained! series appended)
-      (chart-batch-encode samples first-index))))
+      batch)))
 
 ;; -- Batch codec ------------------------------------------------------
 
