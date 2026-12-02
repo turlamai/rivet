@@ -41,6 +41,23 @@ final class RequestCancellationState: @unchecked Sendable {
     private var cancelled = false
     private var requestSent = false
     private var cancelSent = false
+    private var timeoutTask: Task<Void, Never>?
+    private var finished = false
+
+    func installTimeout(_ task: Task<Void, Never>) {
+        lock.lock()
+        defer { lock.unlock() }
+        if finished { task.cancel() } else { timeoutTask = task }
+    }
+
+    func finish() {
+        lock.lock()
+        finished = true
+        let task = timeoutTask
+        timeoutTask = nil
+        lock.unlock()
+        task?.cancel()
+    }
 
     // Returns true when cancellation happened before the request was
     // registered, allowing the caller to abort without putting anything on the
@@ -129,7 +146,11 @@ public final class RivetClient: @unchecked Sendable {
 
     private var requestIDs = RequestIDAllocator()
     private var lifecycle = ClientLifecycleState()
-    private var pending: [UInt64: CheckedContinuation<RivetValue, Error>] = [:]
+    private struct PendingRequest {
+        let continuation: CheckedContinuation<RivetValue, Error>
+        let identity: RequestCancellationState
+    }
+    private var pending: [UInt64: PendingRequest] = [:]
     private var eventHandler: EventHandler?
     private var lastProtocolEvent = "none"
 
@@ -202,12 +223,27 @@ public final class RivetClient: @unchecked Sendable {
     }
 
     public func call(_ name: String, arguments: [RivetValue] = []) async throws -> RivetValue {
+        try await callImpl(name, arguments: arguments, responseTimeout: nil)
+    }
+
+    /// Bounds the wait for a terminal response after Request is written.
+    /// A timeout retires the local request and attempts remote cancellation;
+    /// it does not guarantee that application side effects were rolled back.
+    public func call(_ name: String, arguments: [RivetValue] = [],
+                     responseTimeout: Duration) async throws -> RivetValue {
+        guard responseTimeout > .zero else { throw RivetRPCResponseTimeout.invalidDuration }
+        return try await callImpl(name, arguments: arguments, responseTimeout: responseTimeout)
+    }
+
+    private func callImpl(_ name: String, arguments: [RivetValue],
+                          responseTimeout: Duration?) async throws -> RivetValue {
         let cancellation = RequestCancellationState()
+        defer { cancellation.finish() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let id: UInt64
                 do {
-                    id = try registerPending(continuation)
+                    id = try registerPending(continuation, identity: cancellation)
                 } catch {
                     continuation.resume(throwing: error)
                     return
@@ -243,6 +279,18 @@ public final class RivetClient: @unchecked Sendable {
                     )
                     if let cancelledID = cancellation.markRequestSent() {
                         cancel(cancelledID)
+                    }
+                    if let responseTimeout {
+                        let timer = Task { [weak self, weak cancellation] in
+                            do {
+                                try await Task.sleep(for: responseTimeout)
+                                guard let cancellation else { return }
+                                self?.expireResponse(id, identity: cancellation)
+                            } catch {
+                                // The call completed before its deadline.
+                            }
+                        }
+                        cancellation.installTimeout(timer)
                     }
                 } catch {
                     diagnose(
@@ -300,11 +348,33 @@ public final class RivetClient: @unchecked Sendable {
             // Keep ownership until we have removed this exact pending entry.
             // A future wrapped allocation cannot reuse the ID before the failed
             // cancellation has captured its continuation.
-            let continuation = pending.removeValue(forKey: requestID)
+            let continuation = pending.removeValue(forKey: requestID)?.continuation
             stateLock.unlock()
             writeLock.unlock()
             continuation?.resume(throwing: error)
         }
+    }
+
+    private func expireResponse(_ id: UInt64, identity: RequestCancellationState) {
+        // Serialize Cancel with Request/Shutdown and retire only this exact
+        // registration. A late timer cannot touch a reused correlation ID.
+        writeLock.lock()
+        stateLock.lock()
+        guard lifecycle.isRunning, pending[id]?.identity === identity else {
+            stateLock.unlock()
+            writeLock.unlock()
+            return
+        }
+        let continuation = pending.removeValue(forKey: id)?.continuation
+        // Hold the registry lock through the wire write so the id cannot be
+        // reused while the old Cancel is being serialized.
+        if identity.cancel() != nil,
+           let data = try? encodeRivetFrame(RivetFrame(type: .cancel, id: id)) {
+            try? output.write(contentsOf: data)
+        }
+        stateLock.unlock()
+        writeLock.unlock()
+        continuation?.resume(throwing: RivetRPCResponseTimeout.elapsed)
     }
 
     public func stop() {
@@ -324,7 +394,8 @@ public final class RivetClient: @unchecked Sendable {
     }
 
     private func registerPending(
-        _ continuation: CheckedContinuation<RivetValue, Error>
+        _ continuation: CheckedContinuation<RivetValue, Error>,
+        identity: RequestCancellationState
     ) throws -> UInt64 {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -342,7 +413,7 @@ public final class RivetClient: @unchecked Sendable {
         }
         requestIDs = allocator
         precondition(pending[id] == nil)
-        pending[id] = continuation
+        pending[id] = PendingRequest(continuation: continuation, identity: identity)
         return id
     }
 
@@ -464,12 +535,12 @@ public final class RivetClient: @unchecked Sendable {
     private func takePending(_ id: UInt64) -> CheckedContinuation<RivetValue, Error>? {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return pending.removeValue(forKey: id)
+        return pending.removeValue(forKey: id)?.continuation
     }
 
     private func failAll(_ error: Error) {
         stateLock.lock()
-        let continuations = Array(pending.values)
+        let continuations = pending.values.map(\.continuation)
         pending.removeAll()
         stateLock.unlock()
         for continuation in continuations {
@@ -556,4 +627,10 @@ public enum ClientError: Error, CustomStringConvertible {
             return "too many native pending requests (limit \(limit))"
         }
     }
+}
+
+/// Local response-wait deadline errors, separate from remote RPC errors.
+public enum RivetRPCResponseTimeout: Error, Equatable, Sendable {
+    case invalidDuration
+    case elapsed
 }
