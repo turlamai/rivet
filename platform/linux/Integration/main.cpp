@@ -269,6 +269,29 @@ int main(int argc, char** argv) {
     backend.start();
     progress("backend started");
 
+    progress("checking bounded RPC response wait");
+    auto timed = backend.request("wait-for-cancel", {});
+    bool elapsed = false;
+    try {
+      (void)timed.get_for(std::chrono::milliseconds(20));
+    } catch (rivet::linux_runtime::RPCResponseTimeout const&) {
+      elapsed = true;
+    }
+    if (!elapsed) {
+      throw std::runtime_error("pending RPC did not time out");
+    }
+    backend.cancel(timed.id);
+    bool cancelled_after_timeout = false;
+    try {
+      (void)timed.get_for(std::chrono::seconds(5));
+    } catch (std::runtime_error const& error) {
+      cancelled_after_timeout = std::string(error.what()) == "request cancelled";
+    }
+    if (!cancelled_after_timeout) {
+      throw std::runtime_error("timed RPC did not complete after cancellation");
+    }
+
+
     auto increment = backend.call(
         "increment", rivet::Value::List{rivet::Value(std::int64_t{41})});
     if (expect_int(increment.get(), "increment") != 42) {
