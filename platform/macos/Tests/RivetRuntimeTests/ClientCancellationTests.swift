@@ -239,3 +239,41 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
         #expect(String(describing: error) == "request cancelled")
     }
 }
+
+@Test func responseDeadlineReleasesPendingSlotAndIgnoresLateReply() async throws {
+    let harness = try makeClientHarness(maxPendingRequests: 1)
+    defer { harness.close() }
+    let task = Task {
+        try await harness.client.call("deadline", responseTimeout: .milliseconds(50))
+    }
+    let request = try readFrame(harness.backendInput)
+    #expect(try requestName(request) == "deadline")
+    let cancel = try readFrame(harness.backendInput)
+    #expect(cancel.type == .cancel)
+    #expect(cancel.id == request.id)
+    do {
+        _ = try await task.value
+        Issue.record("deadline unexpectedly succeeded")
+    } catch {
+        #expect(error as? RivetRPCResponseTimeout == .elapsed)
+    }
+    let next = Task { try await harness.client.call("next") }
+    let nextRequest = try readFrame(harness.backendInput)
+    #expect(nextRequest.id != request.id)
+    try writeFrame(RivetFrame(type: .response, id: request.id,
+                              payload: try encodeRivetValue(.int64(99))), to: harness.backendOutput)
+    try writeFrame(RivetFrame(type: .response, id: nextRequest.id,
+                              payload: try encodeRivetValue(.int64(2))), to: harness.backendOutput)
+    #expect(try await next.value == .int64(2))
+}
+
+@Test func nonpositiveResponseDeadlineIsRejected() async throws {
+    let harness = try makeClientHarness()
+    defer { harness.close() }
+    do {
+        _ = try await harness.client.call("invalid", responseTimeout: .zero)
+        Issue.record("zero deadline accepted")
+    } catch {
+        #expect(error as? RivetRPCResponseTimeout == .invalidDuration)
+    }
+}
