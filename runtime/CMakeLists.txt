@@ -30,6 +30,7 @@ option(RIVET_BUILD_FUZZERS "Build Rivet native protocol fuzz targets" OFF)
 
 if(RIVET_BUILD_TESTS)
   enable_testing()
+  find_package(Threads REQUIRED)
 
   # The native tests intentionally use C assertions. CMake's Release flags
   # define NDEBUG by default, which would otherwise turn those checks into
@@ -110,10 +111,11 @@ if(RIVET_BUILD_TESTS)
   add_test(NAME rivet_request_id_allocator_test COMMAND rivet_request_id_allocator_test)
 
   add_executable(rivet_pending_request_registry_test tests/pending_request_registry_test.cpp)
-  target_link_libraries(rivet_pending_request_registry_test PRIVATE rivet_protocol)
+  target_link_libraries(rivet_pending_request_registry_test PRIVATE rivet_protocol Threads::Threads)
   target_compile_features(rivet_pending_request_registry_test PRIVATE cxx_std_17)
   rivet_enable_test_assertions(rivet_pending_request_registry_test)
   add_test(NAME rivet_pending_request_registry_test COMMAND rivet_pending_request_registry_test)
+  set_tests_properties(rivet_pending_request_registry_test PROPERTIES TIMEOUT 30)
 
   add_executable(rivet_backend_completion_registry_test tests/backend_completion_registry_test.cpp)
   target_link_libraries(rivet_backend_completion_registry_test PRIVATE rivet_protocol)
