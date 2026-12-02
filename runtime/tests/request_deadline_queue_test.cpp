@@ -1,5 +1,8 @@
 #include "rivet/detail/request_deadline_queue.hpp"
 #include "rivet/detail/pending_request_registry.hpp"
+#include "rivet/detail/backend_completion_registry.hpp"
+#include <functional>
+#include <string>
 #include <stdexcept>
 
 #include <cassert>
@@ -51,7 +54,64 @@ void registry_deadlines() {
   assert(!registry.take_expired(now, cancel));
 }
 
+struct CompletionResult {
+  std::optional<int> value;
+  std::exception_ptr error;
+};
+
+void completion_deadlines() {
+  using Registry = rivet::detail::BackendCompletionRegistry<
+      int, CompletionResult, std::function<void(CompletionResult)>>;
+  Registry registry(2);
+  auto now = RequestDeadlineQueue::TimePoint{};
+  auto registration = registry.insert_future();
+  assert(!registry.mark_request_sent(registration.id));
+  assert(registry.arm_deadline(registration.id, now));
+  int cancels = 0;
+  auto delivery = registry.claim_expired(now, [&](std::uint64_t id) {
+    assert(id == registration.id);
+    ++cancels;
+  });
+  assert(registry.size() == 0);
+  assert(registration.result.wait_for(0ms) == std::future_status::timeout);
+  registry.resolve(registration.id, 123);
+  assert(delivery());
+  assert(!delivery());
+  assert(cancels == 1);
+  try {
+    (void)registration.result.get();
+    assert(false);
+  } catch (std::runtime_error const& error) {
+    assert(std::string(error.what()) == "Rivet RPC response timeout");
+  }
+
+  int callbacks = 0;
+  auto id = registry.insert_completion([&](CompletionResult result) {
+    ++callbacks;
+    assert(!result.value && result.error);
+    assert(registry.size() == 0);
+    throw std::runtime_error("application callback");
+  });
+  assert(!registry.mark_request_sent(id));
+  assert(registry.arm_deadline(id, now));
+  auto callback = registry.claim_expired(now, [](std::uint64_t) {});
+  assert(callbacks == 0);
+  assert(callback());
+  assert(callbacks == 1);
+  registry.resolve(id, 456);
+  assert(!callback());
+  assert(callbacks == 1);
+
+  auto normal = registry.insert_future();
+  assert(registry.arm_deadline(normal.id, now));
+  registry.resolve(normal.id, 42);
+  auto empty = registry.claim_expired(now, [](std::uint64_t) { assert(false); });
+  assert(!empty());
+  assert(normal.result.get() == 42);
+}
+
 int main() {
+  completion_deadlines();
   registry_deadlines();
   RequestDeadlineQueue queue;
   auto const start = RequestDeadlineQueue::TimePoint{};
