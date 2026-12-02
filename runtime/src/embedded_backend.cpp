@@ -46,7 +46,12 @@ EmbeddedBackendCore::EmbeddedBackendCore(EmbeddedRuntimeConfig config,
                                          EmbeddedChannelFactory open_channel)
     : config_(std::move(config)),
       open_channel_(std::move(open_channel)),
-      completions_(config_.max_pending_requests) {}
+      completions_(config_.max_pending_requests) {
+  if (config_.response_timeout && (*config_.response_timeout <= std::chrono::milliseconds::zero() ||
+      *config_.response_timeout > std::chrono::hours(24))) {
+    throw std::invalid_argument("Rivet response timeout must be positive and at most 24 hours");
+  }
+}
 
 EmbeddedBackendCore::~EmbeddedBackendCore() {
   try {
@@ -78,6 +83,10 @@ void EmbeddedBackendCore::start() {
       [this, server = std::move(server)]() mutable {
         racket_main(std::move(server));
       });
+
+  if (config_.response_timeout) {
+    deadline_thread_ = std::thread([this] { deadline_main(); });
+  }
 
   state_lock.unlock();
 
@@ -111,6 +120,7 @@ void EmbeddedBackendCore::stop() {
     // new Request/Cancel may be written after the Shutdown boundary below.
     running_.store(false, std::memory_order_release);
   }
+  wake_deadlines();
   emit_diagnostic("native-runtime", "backend-stop", "begin");
 
   // Try Shutdown even when a worker already marked running_ false. A native
@@ -126,6 +136,10 @@ void EmbeddedBackendCore::stop() {
     }
   } catch (...) {
     // The server may already have exited. Joining below is authoritative.
+  }
+
+  if (deadline_thread_.joinable()) {
+    deadline_thread_.join();
   }
 
   if (racket_thread_.joinable()) {
@@ -279,10 +293,56 @@ void EmbeddedBackendCore::submit_request(std::uint64_t id,
     if (send_deferred_cancel) {
       write_frame(*transport, Frame{MessageType::Cancel, id, {}});
     }
+    if (config_.response_timeout) {
+      auto deadline = RequestDeadlineQueue::Clock::now() + *config_.response_timeout;
+      if (completions_.arm_deadline(id, deadline)) wake_deadlines();
+    }
   } catch (...) {
     emit_diagnostic("transport", "request-write", "failure",
                     exception_message(std::current_exception()), id);
     completions_.fail(id, std::current_exception());
+  }
+}
+
+void EmbeddedBackendCore::wake_deadlines() {
+  // The notifier synchronizes with the worker's check-and-wait boundary.
+  std::lock_guard lock(deadline_mutex_);
+  deadline_cv_.notify_one();
+}
+
+void EmbeddedBackendCore::deadline_main() noexcept {
+  try {
+    while (true) {
+      {
+        std::unique_lock lock(deadline_mutex_);
+        if (!running()) return;
+        auto next = completions_.next_deadline();
+        if (!next) {
+          deadline_cv_.wait(lock);
+          continue;
+        }
+        if (*next > RequestDeadlineQueue::Clock::now()) {
+          deadline_cv_.wait_until(lock, *next);
+          continue;
+        }
+      }
+      // Never hold deadline_mutex_ while acquiring the serialized writer.
+      auto delivery = [&] {
+        std::lock_guard write_lock(write_mutex_);
+        auto now = running() ? RequestDeadlineQueue::Clock::now()
+                             : RequestDeadlineQueue::TimePoint::min();
+        return completions_.claim_expired(now, [&](std::uint64_t id) {
+          if (transport_ && running()) {
+            write_frame(*transport_, Frame{MessageType::Cancel, id, {}});
+          }
+        });
+      }();
+      (void)delivery();
+    }
+  } catch (...) {
+    // A failed scheduler must not leave requests waiting for a dead timer.
+    running_.store(false, std::memory_order_release);
+    completions_.reject_all(std::current_exception());
   }
 }
 
@@ -351,6 +411,7 @@ void EmbeddedBackendCore::racket_main(
   }
 
   running_.store(false, std::memory_order_release);
+  wake_deadlines();
 }
 
 void EmbeddedBackendCore::reader_main() noexcept {
@@ -419,6 +480,7 @@ void EmbeddedBackendCore::reader_main() noexcept {
   }
 
   running_.store(false, std::memory_order_release);
+  wake_deadlines();
   completions_.reject_all(stopped_error());
 }
 
