@@ -10,7 +10,8 @@
 ;; with APPIMAGE_EXTRACT_AND_RUN=1 so no FUSE is required on build machines
 ;; (CI runners exclude libfuse2 by default).
 
-(require racket/file
+(require waybill/packaging/appimage
+         racket/file
          racket/format
          racket/path
          racket/port
@@ -305,10 +306,7 @@
   (printf "rivet: packaging the AppImage with appimagetool\n")
   (define tool (appimagetool-executable project))
   (define output (appimage-installer-path project))
-  (make-directory* (path-only output))
-  (when (file-exists? output) (delete-file output))
-  (putenv "APPIMAGE_EXTRACT_AND_RUN" "1")
-  (run! 'create-appimage! tool (path->string appdir) (path->string output))
+  (build-appimage! appdir output #:appimagetool tool)
   (write-appimage-checksum! output)
   output)
 
