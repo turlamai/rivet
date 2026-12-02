@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require (prefix-in wb: waybill/packaging/msi)
+(require waybill/packaging/dmg
+         (prefix-in wb: waybill/packaging/msi)
          (only-in waybill/packaging/license default-license-notice text->rtf)
          racket/file
          racket/format
@@ -303,24 +304,8 @@
 ;; Use ditto: Racket's recursive copy dereferences nested framework symlinks,
 ;; damaging the code-signature layout of an already signed app bundle.
 (define (create-plain-macos-dmg! project app output hdiutil)
-  (define ditto (find-executable-path "ditto"))
-  (unless ditto
-    (error 'create-installer! "ditto is required to preserve signed macOS app bundles"))
-  (define staging (project-path project ".rivet" "installer" "plain-dmg-staging"))
-  (delete-directory/files staging #:must-exist? #f)
-  (make-directory* staging)
-  (dynamic-wind
-    void
-    (lambda ()
-      (run! 'create-installer! ditto (path->string app)
-            (path->string (build-path staging (file-name-from-path app))))
-      (make-file-or-directory-link "/Applications"
-                                   (build-path staging "Applications"))
-      (run! 'create-installer! hdiutil "create" "-fs" "HFS+"
-            "-format" "UDZO" "-volname" (project-display-name project)
-            "-srcfolder" (path->string staging) (path->string output)))
-    (lambda ()
-      (delete-directory/files staging #:must-exist? #f))))
+  (build-dmg! app output #:volume-name (project-display-name project)
+              #:hdiutil hdiutil))
 
 (define (create-macos-installer! project app production?)
   (define hdiutil (find-executable-path "hdiutil"))
@@ -331,9 +316,10 @@
                           (project-name project)
                           (project-version project))))
   (make-directory* (project-path project "dist"))
-  (when (file-exists? output) (delete-file output))
   (if (project-dmg-background project)
-      (create-branded-macos-dmg! project app output hdiutil)
+      (begin
+        (when (file-exists? output) (delete-file output))
+        (create-branded-macos-dmg! project app output hdiutil))
       (create-plain-macos-dmg! project app output hdiutil))
   (when production?
     (define settings (load-macos-production-signing))
