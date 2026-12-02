@@ -75,7 +75,7 @@ Details the script handles (each was a real failure mode):
 project (app + XCTest targets) whose SwiftUI app boots the embedded
 backend from `Bundle.main`'s `runtime/*.boot` + `res/core.zo` — the same
 resource layout as the macOS host, served by the same `RivetEmbedding`
-APIs. The updater stack is deliberately never linked into the iOS host:
+APIs. The CLI regenerates the iOS typed client from the product schema when the iOS host exists; desktop companion transport extensions are excluded from that client. The updater stack is deliberately never linked into the iOS host:
 App Store policy forbids a post-review code-download path, so a standalone
 iOS app runs only the backend it shipped with.
 
@@ -109,7 +109,7 @@ gates, not part of `raco rivet build --ios`.
 - Linux pb compilation and Apple ARM64 simulator runtime build passed.
 - [CI run 45967961326](https://github.com/turlamai/rivet/actions/runs/45967961326/job/140427263801) passed real VM startup, Hello, typed RPC, state read/write, readiness cancellation, orderly stop, same-process reboot rejection and fresh-process relaunch with reset state.
 - PR #501 passed 26 checks and merged into `feat/mobile-hosts` at `e3b51f9fed7e827e9fae3095afd916d66dd85e1c`.
-- The experimental workflow `.github/workflows/ios-libffi-experiment.yml` provides this evidence; the complete generated-product CLI path, physical-device Release signing, runtime restrictions, networking, and App Store acceptance remain separate gates. Android standalone is not implemented. The main integration PR #472 remains draft.
+- The experimental workflow `.github/workflows/ios-libffi-experiment.yml` provides this evidence; the complete generated-product CLI path, physical-device Release signing, runtime restrictions, networking, and App Store acceptance remain separate gates. Android standalone is not implemented. The main integration PR #472 has merged; standalone mobile delivery remains experimental.
 
 ---
 
@@ -127,6 +127,8 @@ iOS 限制可写且可执行的内存页；采用
 必须通过目标 VM 的真实执行证明。
 
 ### 工具链与构建
+
+CLI 在 iOS 宿主存在时根据实际产品 schema 重新生成 Swift 类型化客户端，不引入桌面 companion 传输扩展。
 
 `platform/ios/build-embedded-racket.sh` 具有四个阶段：
 `host-base`（原生基础工具链）、`host-compiler`（编译 pb 后端）、
@@ -153,4 +155,4 @@ raco rivet build --ios
 
 联合 XCTest 已验证 VM 启动、Hello、类型化 RPC、状态读写、取消等待和正常停止。此前同一进程第二次启动 VM 发生崩溃，因此停止后禁止再次初始化，改用两次独立 Xcode 测试调用验证新进程重启，每次要求计数器初值为 0。宿主使用可取消的单调时钟 180 秒超时，停止操作移出主线程，底层退出前保持独占所有权。启动阻塞时不强行停止 VM。
 
-上述证据来自实验工作流 `.github/workflows/ios-libffi-experiment.yml`，不是完整生成产品 CLI、真机 Release、签名、权限、网络及商店审核的验收。主线集成 PR #472 仍为草稿；Android 独立宿主尚未实现。
+上述证据来自实验工作流 `.github/workflows/ios-libffi-experiment.yml`，不是完整生成产品 CLI、真机 Release、签名、权限、网络及商店审核的验收。主线集成 PR #472 已合并，独立移动应用仍处于实验阶段；Android 独立宿主尚未实现。
