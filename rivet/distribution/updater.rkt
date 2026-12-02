@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require json
+(require (only-in waybill verify-artifact!)
+         json
          net/http-client
          net/url
          racket/file
@@ -431,17 +432,9 @@
 
 (define (verify-update-artifact! candidate path)
   (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected" (update-artifact-size artifact)
-                           "actual" (file-size path)))
-  (define actual (string-downcase (sha256-file/hex path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected" (update-artifact-sha256 artifact)
-                           "actual" actual))
+  (verify-artifact! path
+                    (update-artifact-size artifact)
+                    (update-artifact-sha256 artifact))
   path)
 
 (define (download-update config candidate destination
