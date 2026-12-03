@@ -350,6 +350,14 @@ public final class RivetClient: @unchecked Sendable {
         let data = try encodeRivetFrame(frame)
         writeLock.lock()
         defer { writeLock.unlock() }
+        if frame.type == .request {
+            // Registration can precede stop() while encoding or waiting for
+            // the writer. Never serialize a Request after Shutdown.
+            stateLock.lock()
+            let canSend = lifecycle.isRunning && pending[frame.id] != nil
+            stateLock.unlock()
+            guard canSend else { throw ClientError.stopped }
+        }
         try output.write(contentsOf: data)
     }
 
