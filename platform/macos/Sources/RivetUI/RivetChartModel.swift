@@ -69,11 +69,16 @@ public struct RivetChartSeriesModel: Sendable, Equatable {
     /// Index of the first sample not older than `newestTs - spanNs`.
     public func windowStart(spanNs: Int64) -> Int {
         guard let newest = samples.last?.tsNs, spanNs >= 0 else { return 0 }
-        let cutoff = newest - spanNs
+        let (cutoff, overflow) = newest.subtractingReportingOverflow(spanNs)
+        return lowerBoundNs(overflow ? Int64.min : cutoff)
+    }
+
+    /// First sample at or after an absolute timestamp shared by all series.
+    public func lowerBoundNs(_ cutoff: Int64) -> Int {
         var low = 0
         var high = samples.count
         while low < high {
-            let mid = (low + high) / 2
+            let mid = low + (high - low) / 2
             if samples[mid].tsNs < cutoff {
                 low = mid + 1
             } else {
