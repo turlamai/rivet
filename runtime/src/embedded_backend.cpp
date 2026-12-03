@@ -241,19 +241,27 @@ void EmbeddedBackendCore::cancel(std::uint64_t request_id) {
   // acquiring write_mutex_ so a cancellation that queued behind stop cannot
   // be serialized after Shutdown. The pending ownership check and Cancel
   // write then form one linearized operation.
-  std::lock_guard write_lock(write_mutex_);
-  if (!running()) {
-    return;
-  }
-  (void)completions_.request_cancel(request_id, [&] {
-    auto* transport = transport_.get();
-    if (transport != nullptr) {
-      note_protocol_event("cancel");
-      emit_diagnostic("native-client", "request-cancel", "begin", "",
-                      request_id);
-      write_frame(*transport, Frame{MessageType::Cancel, request_id, {}});
+  try {
+    std::lock_guard write_lock(write_mutex_);
+    if (!running()) {
+      return;
     }
-  });
+    (void)completions_.request_cancel(request_id, [&] {
+      auto* transport = transport_.get();
+      if (transport != nullptr) {
+        note_protocol_event("cancel");
+        emit_diagnostic("native-client", "request-cancel", "begin", "",
+                        request_id);
+        write_frame(*transport, Frame{MessageType::Cancel, request_id, {}});
+      }
+    });
+  } catch (...) {
+    // A failed Cancel write must not strand its registered completion.
+    // Deliver the failure outside writer and registry locks.
+    auto error = std::current_exception();
+    completions_.fail(request_id, error);
+    std::rethrow_exception(error);
+  }
 }
 
 void EmbeddedBackendCore::set_event_handler(EventHandler handler) {
@@ -293,14 +301,16 @@ void EmbeddedBackendCore::submit_request(std::uint64_t id,
   note_protocol_event("request");
   emit_diagnostic("native-client", "rpc-dispatch", "begin", rpc_name, id);
 
-  Value::List request;
-  request.reserve(arguments.size() + 1);
-  request.emplace_back(std::move(rpc_name));
-  for (auto& argument : arguments) {
-    request.emplace_back(std::move(argument));
-  }
-
   try {
+    // Construction can fail after registering the completion. Route it
+    // through the same terminal path as encoding and transport failures.
+    Value::List request;
+    request.reserve(arguments.size() + 1);
+    request.emplace_back(std::move(rpc_name));
+    for (auto& argument : arguments) {
+      request.emplace_back(std::move(argument));
+    }
+
     std::lock_guard write_lock(write_mutex_);
     // A request may have passed the optimistic check above before another
     // thread began stop(). Rechecking while holding the serialization lock
@@ -360,6 +370,7 @@ void EmbeddedBackendCore::deadline_main() noexcept {
       // Never hold deadline_mutex_ while acquiring the serialized writer.
       auto delivery = [&] {
         std::lock_guard write_lock(write_mutex_);
+        // No expiry should claim a request after stop has won.
         auto now = running() ? RequestDeadlineQueue::Clock::now()
                              : RequestDeadlineQueue::TimePoint::min();
         return completions_.claim_expired(now, [&](std::uint64_t id) {
