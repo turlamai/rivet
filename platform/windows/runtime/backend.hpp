@@ -14,6 +14,7 @@ namespace rivet::windows {
 // platform namespace keeps the names downstream WinUI code already uses.
 using RacketRuntimeConfig = detail::EmbeddedRuntimeConfig;
 using PendingCall = detail::PendingCall;
+using RPCResponseTimeout = detail::RPCResponseTimeout;
 using CallResult = detail::CallResult;
 using CompletionHandler = detail::CompletionHandler;
 using EventHandler = detail::EventHandler;
