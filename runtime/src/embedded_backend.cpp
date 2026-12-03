@@ -19,6 +19,13 @@
 namespace rivet::detail {
 namespace {
 
+void validate_timeout(std::optional<std::chrono::milliseconds> timeout) {
+  if (timeout && (*timeout <= std::chrono::milliseconds::zero() ||
+                  *timeout > std::chrono::hours(24))) {
+    throw std::invalid_argument("Rivet response timeout must be positive and at most 24 hours");
+  }
+}
+
 std::exception_ptr stopped_error() {
   return std::make_exception_ptr(std::runtime_error("Rivet backend stopped"));
 }
@@ -47,10 +54,7 @@ EmbeddedBackendCore::EmbeddedBackendCore(EmbeddedRuntimeConfig config,
     : config_(std::move(config)),
       open_channel_(std::move(open_channel)),
       completions_(config_.max_pending_requests) {
-  if (config_.response_timeout && (*config_.response_timeout <= std::chrono::milliseconds::zero() ||
-      *config_.response_timeout > std::chrono::hours(24))) {
-    throw std::invalid_argument("Rivet response timeout must be positive and at most 24 hours");
-  }
+  validate_timeout(config_.response_timeout);
 }
 
 EmbeddedBackendCore::~EmbeddedBackendCore() {
@@ -84,9 +88,8 @@ void EmbeddedBackendCore::start() {
         racket_main(std::move(server));
       });
 
-  if (config_.response_timeout) {
-    deadline_thread_ = std::thread([this] { deadline_main(); });
-  }
+  // Per-request deadlines also work when no global default is configured.
+  deadline_thread_ = std::thread([this] { deadline_main(); });
 
   state_lock.unlock();
 
@@ -174,11 +177,23 @@ bool EmbeddedBackendCore::running() const noexcept {
 
 PendingCall EmbeddedBackendCore::request(std::string rpc_name,
                                          Value::List arguments) {
+  return request_impl(std::move(rpc_name), std::move(arguments), config_.response_timeout);
+}
+
+PendingCall EmbeddedBackendCore::request_for(std::string rpc_name,
+                                             Value::List arguments,
+                                             std::chrono::milliseconds timeout) {
+  return request_impl(std::move(rpc_name), std::move(arguments), timeout);
+}
+
+PendingCall EmbeddedBackendCore::request_impl(std::string rpc_name,
+    Value::List arguments, std::optional<std::chrono::milliseconds> timeout) {
+  validate_timeout(timeout);
   if (!running()) {
     throw std::runtime_error("Rivet backend is not running");
   }
   auto pending = completions_.insert_future();
-  submit_request(pending.id, std::move(rpc_name), std::move(arguments));
+  submit_request(pending.id, std::move(rpc_name), std::move(arguments), timeout);
   return PendingCall{pending.id, std::move(pending.result)};
 }
 
@@ -191,6 +206,21 @@ std::uint64_t EmbeddedBackendCore::request_async(
     std::string rpc_name,
     Value::List arguments,
     CompletionHandler completion) {
+  return request_async_impl(std::move(rpc_name), std::move(arguments),
+                            std::move(completion), config_.response_timeout);
+}
+
+std::uint64_t EmbeddedBackendCore::request_async_for(
+    std::string rpc_name, Value::List arguments,
+    std::chrono::milliseconds timeout, CompletionHandler completion) {
+  return request_async_impl(std::move(rpc_name), std::move(arguments),
+                            std::move(completion), timeout);
+}
+
+std::uint64_t EmbeddedBackendCore::request_async_impl(
+    std::string rpc_name, Value::List arguments, CompletionHandler completion,
+    std::optional<std::chrono::milliseconds> timeout) {
+  validate_timeout(timeout);
   if (!completion) {
     throw std::invalid_argument("Rivet async completion handler is empty");
   }
@@ -198,7 +228,7 @@ std::uint64_t EmbeddedBackendCore::request_async(
     throw std::runtime_error("Rivet backend is not running");
   }
   auto const id = completions_.insert_completion(std::move(completion));
-  submit_request(id, std::move(rpc_name), std::move(arguments));
+  submit_request(id, std::move(rpc_name), std::move(arguments), timeout);
   return id;
 }
 
@@ -258,7 +288,8 @@ void EmbeddedBackendCore::emit_diagnostic(
 
 void EmbeddedBackendCore::submit_request(std::uint64_t id,
                                          std::string rpc_name,
-                                         Value::List arguments) {
+                                         Value::List arguments,
+                                         std::optional<std::chrono::milliseconds> timeout) {
   note_protocol_event("request");
   emit_diagnostic("native-client", "rpc-dispatch", "begin", rpc_name, id);
 
@@ -293,8 +324,8 @@ void EmbeddedBackendCore::submit_request(std::uint64_t id,
     if (send_deferred_cancel) {
       write_frame(*transport, Frame{MessageType::Cancel, id, {}});
     }
-    if (config_.response_timeout) {
-      auto deadline = RequestDeadlineQueue::Clock::now() + *config_.response_timeout;
+    if (timeout) {
+      auto deadline = RequestDeadlineQueue::Clock::now() + *timeout;
       if (completions_.arm_deadline(id, deadline)) wake_deadlines();
     }
   } catch (...) {
