@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require waybill/packaging/dmg
+(require (only-in waybill/packaging/identity rivet-legacy-upgrade-code)
+         waybill/packaging/dmg
          (prefix-in wb: waybill/packaging/msi)
          (only-in waybill/packaging/license default-license-notice text->rtf)
          racket/file
@@ -77,26 +78,7 @@
 ;; is SHA-256 rather than the RFC 4122 v5 SHA-1 so no extra dependency is
 ;; pulled in; the version/variant nibbles are still set so the value is a
 ;; well-formed UUID everywhere GUIDs are displayed.
-(define upgrade-code-namespace
-  "b2a3c0de5f4e4a678b2c1d0e9f6a7b88")
-
-(define (digest->hex digest)
-  (string-append*
-   (for/list ([byte (in-bytes digest)])
-     (string (string-ref "0123456789abcdef" (quotient byte 16))
-             (string-ref "0123456789abcdef" (remainder byte 16))))))
-
-(define (upgrade-code-for identifier)
-  (define digest
-    (sha256-bytes (bytes-append (string->bytes/utf-8 upgrade-code-namespace)
-                                (string->bytes/utf-8 identifier))))
-  (define hex (digest->hex digest))
-  (define variant
-    (string-ref "89ab" (remainder (string->number (substring hex 16 17) 16) 4)))
-  (string-append (substring hex 0 8) "-" (substring hex 8 12) "-"
-                 "5" (substring hex 13 16) "-"
-                 (string variant) (substring hex 17 20) "-"
-                 (substring hex 20 32)))
+(define upgrade-code-for rivet-legacy-upgrade-code)
 
 (define (wix-id prefix value)
   (string-append prefix
