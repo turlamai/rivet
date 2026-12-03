@@ -46,8 +46,13 @@ final class RequestCancellationState: @unchecked Sendable {
 
     func installTimeout(_ task: Task<Void, Never>) {
         lock.lock()
-        defer { lock.unlock() }
-        if finished { task.cancel() } else { timeoutTask = task }
+        if finished {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        timeoutTask = task
+        lock.unlock()
     }
 
     func finish() {
@@ -231,7 +236,9 @@ public final class RivetClient: @unchecked Sendable {
     /// it does not guarantee that application side effects were rolled back.
     public func call(_ name: String, arguments: [RivetValue] = [],
                      responseTimeout: Duration) async throws -> RivetValue {
-        guard responseTimeout > .zero else { throw RivetRPCResponseTimeout.invalidDuration }
+        guard responseTimeout > .zero, responseTimeout <= .seconds(86_400) else {
+            throw RivetRPCResponseTimeout.invalidDuration
+        }
         return try await callImpl(name, arguments: arguments, responseTimeout: responseTimeout)
     }
 
@@ -278,7 +285,7 @@ public final class RivetClient: @unchecked Sendable {
                         )
                     )
                     if let cancelledID = cancellation.markRequestSent() {
-                        cancel(cancelledID)
+                        cancel(cancelledID, identity: cancellation)
                     }
                     if let responseTimeout {
                         let timer = Task { [weak self, weak cancellation] in
@@ -307,12 +314,16 @@ public final class RivetClient: @unchecked Sendable {
             }
         } onCancel: {
             if let id = cancellation.cancel() {
-                self.cancel(id)
+                self.cancel(id, identity: cancellation)
             }
         }
     }
 
     public func cancel(_ requestID: UInt64) {
+        cancel(requestID, identity: nil)
+    }
+
+    private func cancel(_ requestID: UInt64, identity: RequestCancellationState?) {
         let data: Data
         do {
             data = try encodeRivetFrame(RivetFrame(type: .cancel, id: requestID))
@@ -327,7 +338,8 @@ public final class RivetClient: @unchecked Sendable {
         // release/reuse boundary and targeting a later request with the same ID.
         writeLock.lock()
         stateLock.lock()
-        guard lifecycle.isRunning, pending[requestID] != nil else {
+        guard lifecycle.isRunning, let entry = pending[requestID],
+              identity == nil || entry.identity === identity else {
             stateLock.unlock()
             writeLock.unlock()
             return
@@ -421,6 +433,14 @@ public final class RivetClient: @unchecked Sendable {
         let data = try encodeRivetFrame(frame)
         writeLock.lock()
         defer { writeLock.unlock() }
+        if frame.type == .request {
+            // Registration can precede stop() while encoding or waiting for
+            // the writer. Never serialize a Request after Shutdown.
+            stateLock.lock()
+            let canSend = lifecycle.isRunning && pending[frame.id] != nil
+            stateLock.unlock()
+            guard canSend else { throw ClientError.stopped }
+        }
         try output.write(contentsOf: data)
     }
 
