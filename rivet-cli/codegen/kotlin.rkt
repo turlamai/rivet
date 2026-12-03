@@ -132,8 +132,8 @@
      ", "))
   (define call
     (if (null? names)
-        (format "client.call(~a)" (kotlin-string-literal (symbol->string (schema-rpc-name info))))
-        (format "client.call(~a, listOf(~a))"
+        (format "this.client.call(~a)" (kotlin-string-literal (symbol->string (schema-rpc-name info))))
+        (format "this.client.call(~a, listOf(~a))"
                 (kotlin-string-literal (symbol->string (schema-rpc-name info)))
                 (string-join
                  (for/list ([name (in-list names)] [type (in-list types)])
