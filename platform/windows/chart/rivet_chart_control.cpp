@@ -1,4 +1,5 @@
 #include "rivet_chart_control.hpp"
+#include "rivet/chart_decimation.hpp"
 
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
@@ -471,10 +472,16 @@ void ChartControl::UpdateSeriesPolylines(Geometry const& geometry) {
     points.Clear();
     std::size_t start = entry.model.WindowStartNs(span_ns_);
     auto const* samples = entry.model.data();
-    for (std::size_t i = start; i < entry.model.size(); ++i) {
-      if (samples[i].ts_ns < geometry.t_left) {
-        continue;
-      }
+    // Use the common time window, then preserve extrema per display bucket.
+    std::size_t visible = start;
+    while (visible < entry.model.size() && samples[visible].ts_ns < geometry.t_left) ++visible;
+    auto const budget = static_cast<std::size_t>(
+        std::clamp(geometry.width, 1.0, 16384.0));
+    auto const selected = visible < entry.model.size()
+        ? rivet::chart::DecimateForPlot(samples + visible, entry.model.size() - visible, budget)
+        : std::vector<std::size_t>{};
+    for (auto offset : selected) {
+      auto const i = visible + offset;
       double x = geometry.left +
                  static_cast<double>(samples[i].ts_ns - geometry.t_left) /
                      static_cast<double>(std::max<std::int64_t>(span_ns_, 1)) * geometry.width;
