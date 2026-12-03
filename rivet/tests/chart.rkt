@@ -141,3 +141,30 @@
                         (list (cons 0 0) (cons 100 5) (cons 200 5) (cons 10000 6)))
   (check-equal? (chart-series-window series 500) '((10000 . 6)))
   (check-equal? (chart-series-window series 10000) '((0 . 0) (100 . 5) (200 . 5) (10000 . 6))))
+
+(test-case "rejected append leaves a full ring and counters unchanged"
+  (define series (make-chart-series "atomic" #:capacity 2))
+  (chart-series-append! series '((1 . 10) (2 . 20)))
+  (check-exn exn:fail:contract?
+             (lambda ()
+               (chart-series-append! series '((3 . 30) (3 . 40)))))
+  (check-equal? (chart-series-window series) '((1 . 10) (2 . 20)))
+  (check-equal? (chart-series-appended series) 2)
+  (check-equal? (chart-series-dropped series) 0)
+  (chart-series-append! series '((3 . 30)))
+  (define-values (samples first) (drain-values series))
+  (check-equal? samples '((2 . 20) (3 . 30)))
+  (check-equal? first 1)
+  (check-equal? (chart-series-dropped series) 1))
+
+(test-case "rejected append on a partially filled ring is atomic"
+  (define series (make-chart-series "atomic" #:capacity 4))
+  (chart-series-append! series '((1 . 10)))
+  (check-exn exn:fail:contract?
+             (lambda ()
+               (chart-series-append! series '((2 . 20) (4 . 40) (3 . 30)))))
+  (check-equal? (chart-series-window series) '((1 . 10)))
+  (check-equal? (chart-series-appended series) 1)
+  (define-values (samples first) (drain-values series))
+  (check-equal? samples '((1 . 10)))
+  (check-equal? first 0))
