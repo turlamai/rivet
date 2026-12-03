@@ -271,6 +271,23 @@ int main(int argc, char** argv) {
     backend.start();
     progress("backend started");
 
+    progress("checking failed RPC submission releases capacity");
+    // Invalid UTF-8 fails locally before any Request reaches the backend.
+    // More attempts than max_pending_requests must not exhaust the registry.
+    for (int i = 0; i < 64; ++i) {
+      auto invalid = backend.request(std::string(1, static_cast<char>(0xff)), {});
+      bool rejected = false;
+      try {
+        (void)invalid.result.get();
+      } catch (std::runtime_error const& error) {
+        rejected = std::string(error.what()) == "invalid UTF-8 in Rivet string";
+      }
+      if (!rejected) {
+        throw std::runtime_error("invalid RPC submission was not rejected");
+      }
+    }
+
+
     progress("checking explicit RPC response deadline");
     auto explicit_timeout = backend.call_for("wait-for-cancel", {},
                                              std::chrono::milliseconds(30));
