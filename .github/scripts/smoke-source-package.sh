@@ -73,7 +73,7 @@ mkdir -p "$user_home" "$work"
 # This isolated profile needs the same integration baseline as CI.
 # Drop the source pin when the required API is available from the catalog.
 PLTUSERHOME="$user_home" \
-  raco pkg install --auto --no-docs --scope user --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+  raco pkg install --auto --no-docs --scope user --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
 PLTUSERHOME="$user_home" \
   raco pkg install --auto --no-docs --scope user --force --name rivet "$archive"
 

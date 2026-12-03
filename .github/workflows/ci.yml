@@ -28,7 +28,7 @@ jobs:
           version: '9.0'
       - name: Install Rivet
         run: |
-          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Test
         run: raco test rivet/tests/
@@ -65,7 +65,7 @@ jobs:
           version: '9.3'
       - name: Install Rivet
         run: |
-          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Test
         run: raco test rivet/tests/
@@ -171,7 +171,7 @@ jobs:
           version: '9.3'
       - name: Install Rivet
         run: |
-          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Test Swift runtime and C bridge
         shell: bash
@@ -279,7 +279,7 @@ jobs:
           version: '9.3'
       - name: Install Rivet
         run: |
-          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Set up Java 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -399,7 +399,7 @@ jobs:
       - name: Install Rivet
         shell: pwsh
         run: |
-          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Verify signed portable update transaction
         shell: pwsh
@@ -659,7 +659,7 @@ jobs:
           version: '9.3'
       - name: Install Rivet
         run: |
-          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Verify default macOS DMG installation layout
         run: raco test rivet/tests/macos-installer.rkt

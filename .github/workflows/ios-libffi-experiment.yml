@@ -33,7 +33,7 @@ jobs:
             --stage host-compiler --output "$toolchain/host-compiler" \
             --base-dir "$toolchain/host-base" --jobs 4
           pb_raco="$toolchain/host-compiler/bin/raco"
-          "$pb_raco" pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          "$pb_raco" pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           "$pb_raco" pkg install --auto --no-docs --name rivet --link "$GITHUB_WORKSPACE"
           # racket_embedded_load_file registers the bundled module under its
           # source basename; the generated host requires the symbol backend.
