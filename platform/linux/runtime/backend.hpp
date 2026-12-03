@@ -73,6 +73,24 @@ class Backend final {
     return request_async("$state/set", std::move(args), std::move(completion));
   }
 
+  // An explicit response timeout overrides the configured default.
+  PendingCall request_for(std::string rpc_name, Value::List arguments,
+                          std::chrono::milliseconds timeout) {
+    return impl_->request_for(std::move(rpc_name), std::move(arguments), timeout);
+  }
+
+  std::future<Value> call_for(std::string rpc_name, Value::List arguments,
+                             std::chrono::milliseconds timeout) {
+    return request_for(std::move(rpc_name), std::move(arguments), timeout).result;
+  }
+
+  std::uint64_t request_async_for(std::string rpc_name, Value::List arguments,
+                                  std::chrono::milliseconds timeout,
+                                  CompletionHandler completion) {
+    return impl_->request_async_for(std::move(rpc_name), std::move(arguments),
+                                    timeout, std::move(completion));
+  }
+
   void cancel(std::uint64_t request_id);
   void set_event_handler(EventHandler handler);
 
