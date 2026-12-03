@@ -1,4 +1,7 @@
 #include "rivet/chart_batch.hpp"
+#include "rivet/chart_decimation.hpp"
+#include <limits>
+#include <functional>
 
 #include <cassert>
 #include <algorithm>
@@ -162,9 +165,35 @@ void test_model_trim_and_reset() {
   assert(model.watermark() == 0);
 }
 
+void test_plot_decimation() {
+  using rivet::chart::DecimateForPlot;
+  assert(DecimateForPlot(nullptr, 0, 100).empty());
+  std::vector<Sample> samples;
+  for (int i = 0; i < 16384; ++i) samples.push_back({i, 0});
+  samples[123].value = 10000;
+  samples[124].value = -10000;
+  auto selected = DecimateForPlot(samples.data(), samples.size(), 800);
+  assert(selected.size() <= 3200);
+  assert(selected.front() == 0 && selected.back() == samples.size() - 1);
+  assert(std::adjacent_find(selected.begin(), selected.end(),
+                            std::greater_equal<std::size_t>{}) == selected.end());
+  assert(std::find(selected.begin(), selected.end(), 123) != selected.end());
+  assert(std::find(selected.begin(), selected.end(), 124) != selected.end());
+  assert(DecimateForPlot(samples.data(), 3, 10) == (std::vector<std::size_t>{0, 1, 2}));
+  assert(DecimateForPlot(samples.data(), samples.size(), 0).empty());
+
+  std::vector<Sample> extreme{
+      {std::numeric_limits<std::int64_t>::min(), 0}, {-4, 1}, {-3, -8},
+      {-2, 9}, {-1, 0}, {0, 1}, {1, 0}, {2, -3}, {3, 4},
+      {std::numeric_limits<std::int64_t>::max(), 0}};
+  auto edges = DecimateForPlot(extreme.data(), extreme.size(), 1);
+  assert(edges == (std::vector<std::size_t>{0, 2, 3, 9}));
+}
+
 }  // namespace
 
 int main() {
+  test_plot_decimation();
   test_decode_golden();
   test_roundtrip();
   test_rejects_malformed();
