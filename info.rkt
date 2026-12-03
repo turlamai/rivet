@@ -24,9 +24,7 @@
     ;; processes both qualify. Floor is the lowest version this suite covers.
     ["ed25519" #:version "0.1"]
     ["keel" #:version "0.4"]
-    ;; Keep the catalog dependency installable until its 0.1 checksum propagates.
-    ;; CI pins the 0.1 source baseline; raise the floor after catalog verification.
-    "waybill"
+    ["waybill" #:version "0.1"]
     "net-lib"))
 
 (define build-deps
