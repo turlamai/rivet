@@ -695,6 +695,55 @@ RKT
       (check-true (string-contains? reserved-cpp (string-append "std::int64_t " name)))
       (check-true (string-contains? reserved-cpp (string-append "detail::encode_Int64(" name ")"))))
 
+    ;; C++17/20 hard keywords must be normalized before source emission.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (concept [int : Int64] [requires : Int64] [nullptr : Int64] : Int64)
+  (+ int requires nullptr))
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (void (generate-clients! project))
+    (define keyword-cpp20 (file->string windows-header))
+    (check-true (string-contains? keyword-cpp20 "rivet_concept(std::int64_t rivet_int, std::int64_t rivet_requires, std::int64_t rivet_nullptr)"))
+
+    ;; Generated namespace types and event payload types cannot collide.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-record Result ([value : Int64]))
+(define-rpc (echo-result [value : Result] : Result) value)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (check-exn #rx"C[+][+] schema types native API name collision"
+               (lambda () (generate-clients! project)))
+
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-record ProgressEvent ([value : Int64]))
+(define-event progress : Int64)
+(define-rpc (echo-progress [value : ProgressEvent] : ProgressEvent) value)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (check-exn #rx"C[+][+] schema types native API name collision"
+               (lambda () (generate-clients! project)))
+
     ;; Event case names are normalized too and need the same collision safety.
     (write-backend!
      project-root
