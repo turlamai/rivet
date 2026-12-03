@@ -1,4 +1,5 @@
 #include "chart_area.hpp"
+#include "rivet/chart_decimation.hpp"
 
 #include <pango/pangocairo.h>
 
@@ -386,10 +387,16 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
     std::size_t const start = entry.model.WindowStartNs(self->span_ns_);
     auto const* samples = entry.model.data();
     bool pen_down = false;
-    for (std::size_t i = start; i < entry.model.size(); ++i) {
-      if (samples[i].ts_ns < t_left) {
-        continue;
-      }
+    // Use the common time window, then preserve extrema per display bucket.
+    std::size_t visible = start;
+    while (visible < entry.model.size() && samples[visible].ts_ns < t_left) ++visible;
+    auto const budget = static_cast<std::size_t>(
+        std::clamp(plot.width, 1.0, 16384.0));
+    auto const selected = visible < entry.model.size()
+        ? rivet::chart::DecimateForPlot(samples + visible, entry.model.size() - visible, budget)
+        : std::vector<std::size_t>{};
+    for (auto offset : selected) {
+      auto const i = visible + offset;
       double const x = TimeToX(samples[i].ts_ns);
       double const y = ValueToY(samples[i].value);
       if (!pen_down) {
