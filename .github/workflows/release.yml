@@ -72,6 +72,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
           raco test rivet/tests/
           raco rivet help

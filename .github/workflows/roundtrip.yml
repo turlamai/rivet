@@ -21,7 +21,9 @@ jobs:
       - name: Set up embeddable Racket CS
         uses: ./.github/actions/setup-embed-racket
       - name: Install Rivet
-        run: raco pkg install --auto --no-docs --name rivet --link "$PWD"
+        run: |
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Install Linux development files
         run: |
           bash .github/scripts/apt-retry.sh --sudo update
@@ -226,7 +228,9 @@ jobs:
           variant: CS
           version: '9.3'
       - name: Install Rivet
-        run: raco pkg install --auto --no-docs --name rivet --link "$PWD"
+        run: |
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Build backend and integration runner
         shell: bash
         run: |
@@ -330,7 +334,9 @@ jobs:
           version: '9.3'
       - name: Install Rivet
         shell: pwsh
-        run: raco pkg install --auto --no-docs --name rivet --link "$PWD"
+        run: |
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#34bb7ad9407aa50f67595c1aff3b921c624df84f"
+          raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Build integration backend and host
         shell: pwsh
         run: |
