@@ -1,5 +1,6 @@
 #include "chart_area.hpp"
 #include "rivet/chart_decimation.hpp"
+#include "rivet/chart_geometry.hpp"
 
 #include <pango/pangocairo.h>
 
@@ -55,7 +56,7 @@ std::string FormatDurationNs(std::int64_t ns) {
 
 // Rounded to 1/2/5 x 10^k so grid labels stay short.
 double NiceStep(double raw) {
-  if (raw <= 0) {
+  if (!std::isfinite(raw) || raw <= 0) {
     return 1.0;
   }
   double const exponent = std::floor(std::log10(raw));
@@ -239,11 +240,11 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
       any = true;
     }
   }
-  std::int64_t const t_left = any ? newest - self->span_ns_ : 0;
+  std::int64_t const t_left = rivet::chart::WindowLeft(newest, self->span_ns_);
 
   auto TimeToX = [&](std::int64_t t) {
     double const span = static_cast<double>(self->span_ns_);
-    double const offset = static_cast<double>(t - t_left);
+    double const offset = rivet::chart::IntegerDistance(t, t_left);
     return plot.left + (span > 0 ? offset / span * plot.width : plot.width);
   };
 
@@ -270,16 +271,14 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
   if (!self->auto_scale_) {
     v_min = self->y_min_;
     v_max = self->y_max_;
-  } else if (have_values && v_min == v_max) {
-    v_min -= 1;
-    v_max += 1;
   } else if (!have_values) {
     v_min = -1;
     v_max = 1;
   }
-  double const v_range = static_cast<double>(v_max - v_min);
+  rivet::chart::NormalizeRange(v_min, v_max);
+  double const v_range = rivet::chart::IntegerDistance(v_max, v_min);
   auto ValueToY = [&](std::int64_t v) {
-    return plot.top + (1.0 - static_cast<double>(v - v_min) / (v_range > 0 ? v_range : 1.0)) *
+    return plot.top + (1.0 - rivet::chart::IntegerDistance(v, v_min) / (v_range > 0 ? v_range : 1.0)) *
                           plot.height;
   };
 
@@ -290,9 +289,10 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
   PangoLayout* y_layout = pango_cairo_create_layout(cr);
   pango_layout_set_width(y_layout, (kMarginLeft - 8) * PANGO_SCALE);
   double const step = NiceStep(v_range / kNiceLineRatio);
-  double v = std::ceil(static_cast<double>(v_min) / step) * step;
-  for (; v <= static_cast<double>(v_max) + step * 0.001; v += step) {
-    double const y = ValueToY(static_cast<std::int64_t>(v));
+  for (double v : rivet::chart::GridTicks(static_cast<double>(v_min), static_cast<double>(v_max), step)) {
+    auto const tick = rivet::chart::IntegerTick(v);
+    if (!tick) continue;
+    double const y = ValueToY(*tick);
     if (y < plot.top || y > plot.top + plot.height) {
       continue;
     }
@@ -300,7 +300,7 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
     cairo_line_to(cr, plot.left + plot.width, y);
     cairo_stroke(cr);
     std::string const unit = self->entries_.empty() ? std::string() : self->entries_.front().spec.unit;
-    pango_layout_set_text(y_layout, FormatScaled(static_cast<std::int64_t>(v), unit).c_str(), -1);
+    pango_layout_set_text(y_layout, FormatScaled(*tick, unit).c_str(), -1);
     cairo_set_source_rgba(cr, dim.red, dim.green, dim.blue, dim.alpha);
     cairo_move_to(cr, 4, y - 7);
     pango_cairo_show_layout(cr, y_layout);
@@ -310,17 +310,17 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
   // Time grid + x labels.
   PangoLayout* x_layout = pango_cairo_create_layout(cr);
   double const t_step = NiceStep(static_cast<double>(self->span_ns_) / kNiceLineRatio);
-  double t = std::ceil(static_cast<double>(t_left) / t_step) * t_step;
-  for (; t <= static_cast<double>(newest) + t_step * 0.001; t += t_step) {
-    double const x = TimeToX(static_cast<std::int64_t>(t));
+  for (double t : rivet::chart::GridTicks(0, static_cast<double>(self->span_ns_), t_step)) {
+    auto const age_ns = rivet::chart::IntegerTick(t);
+    if (!age_ns) continue;
+    double const x = plot.left + (1 - t / static_cast<double>(self->span_ns_)) * plot.width;
     cairo_move_to(cr, x, plot.top);
     cairo_line_to(cr, x, plot.top + plot.height);
     cairo_stroke(cr);
     // Label as negative offsets from "now", rounded to the grid step so
     // labels stay anchored (-20s, -10s) instead of drifting with the
     // sample clock; a rolling chart has no wall-clock meaning.
-    std::int64_t const age = static_cast<std::int64_t>(
-        std::round(static_cast<double>(newest - static_cast<std::int64_t>(t)) / t_step) * t_step);
+    std::int64_t const age = *age_ns;
     std::string const label = age == 0 ? "now" : ("-" + FormatDurationNs(age));
     pango_layout_set_text(x_layout, label.c_str(), -1);
     cairo_set_source_rgba(cr, dim.red, dim.green, dim.blue, dim.alpha);
@@ -409,21 +409,22 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
       cairo_stroke(cr);
     }
 
-    if (self->have_cursor_ && entry.model.size() > start) {
+    if (self->have_cursor_ && self->cursor_x_ >= plot.left &&
+        self->cursor_x_ <= plot.left + plot.width && entry.model.size() > start) {
       // Nearest sample to the cursor time position.
       double const cursor_t =
-          t_left + (self->cursor_x_ - plot.left) / plot.width * static_cast<double>(self->span_ns_);
+          self->cursor_x_;
       auto const* base = samples + start;
       std::size_t const count = entry.model.size() - start;
       std::size_t const pos = static_cast<std::size_t>(
           std::lower_bound(base, base + count, cursor_t,
-                           [](rivet::chart::Sample const& s, double target) {
-                             return static_cast<double>(s.ts_ns) < target;
+                           [&](rivet::chart::Sample const& s, double target) {
+                             return TimeToX(s.ts_ns) < target;
                            }) - base);
       std::size_t pick = pos;
       if (pos > 0 && (pos >= count ||
-                      std::abs(static_cast<double>(base[pos].ts_ns) - cursor_t) >
-                          std::abs(static_cast<double>(base[pos - 1].ts_ns) - cursor_t))) {
+                      std::abs(TimeToX(base[pos].ts_ns) - cursor_t) >
+                          std::abs(TimeToX(base[pos - 1].ts_ns) - cursor_t))) {
         pick = pos - 1;
       }
       if (pick < count) {
@@ -434,7 +435,9 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
         cairo_fill(cr);
         cairo_set_line_width(cr, 1.8);
         if (cursor_readout.empty()) {
-          cursor_readout = FormatDurationNs(newest - base[pick].ts_ns) + " ago";
+          cursor_readout = FormatDurationNs(static_cast<std::int64_t>(std::min<std::uint64_t>(
+              static_cast<std::uint64_t>(newest) - static_cast<std::uint64_t>(base[pick].ts_ns),
+              static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())))) + " ago";
         }
         cursor_readout += "  " + entry.spec.label + " " +
                           FormatScaled(base[pick].value, entry.spec.unit);
