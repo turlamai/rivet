@@ -672,6 +672,29 @@ RKT
     (check-exn #rx"native API name collision"
                (lambda () (generate-clients! project)))
 
+    ;; Bounded-wait temporaries and the backend member must not be shadowed
+    ;; by user-defined RPC arguments.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (probe [rivet-timeout : Int64] [rivet-done : Int64]
+                   [rivet-future : Int64] [rivet-id : Int64]
+                   [backend_ : Int64] : Int64)
+  (+ rivet-timeout rivet-done rivet-future rivet-id backend_))
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (void (generate-clients! project))
+    (define reserved-cpp (file->string windows-header))
+    (for ([name (in-list '("rivet_rivet_timeout" "rivet_rivet_done"
+                          "rivet_rivet_future" "rivet_rivet_id" "rivet_backend_"))])
+      (check-true (string-contains? reserved-cpp (string-append "std::int64_t " name)))
+      (check-true (string-contains? reserved-cpp (string-append "detail::encode_Int64(" name ")"))))
+
     ;; Event case names are normalized too and need the same collision safety.
     (write-backend!
      project-root
