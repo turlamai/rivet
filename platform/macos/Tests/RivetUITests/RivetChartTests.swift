@@ -123,3 +123,17 @@ import Testing
     #expect(RivetChartView.formatDuration(1500).hasSuffix("µs"))
     #expect(RivetChartView.formatDuration(2_500_000_000) == "2.50s")
 }
+
+
+@Test func chartRenderingArithmeticHandlesIntegerExtremes() {
+    #expect(RivetChartView.integerDistance(Int64.max, from: Int64.max - 1) == 1)
+    #expect(RivetChartView.integerDistance(Int64.min, from: Int64.max) < 0)
+    #expect(RivetChartView.integerDistance(Int64.max, from: Int64.min) > Double(Int64.max))
+    #expect(RivetChartView.integerTick(Double(Int64.max)) == nil)
+    #expect(RivetChartView.integerTick(Double(Int64.min)) == Int64.min)
+    #expect(RivetChartView.integerTick(.infinity) == nil)
+    #expect(RivetChartView.gridTicks(lower: 0, upper: 10, step: 5) == [0, 5, 10])
+    #expect(RivetChartView.gridTicks(lower: Double(Int64.max), upper: Double(Int64.max), step: 1).count <= 1)
+    #expect(RivetChartView.gridTicks(lower: 0, upper: 1000, step: 1).count == 128)
+    #expect(RivetChartView.gridTicks(lower: 0, upper: 1, step: 0).isEmpty)
+}
