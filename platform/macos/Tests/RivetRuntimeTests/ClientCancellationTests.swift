@@ -277,3 +277,80 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
         #expect(error as? RivetRPCResponseTimeout == .invalidDuration)
     }
 }
+
+private final class StopOnDispatch: @unchecked Sendable {
+    // Assigned before the first call; never modified during dispatch.
+    weak var client: RivetClient?
+
+    func receive(_ record: RivetDiagnosticRecord) {
+        if record.event == "rpc-dispatch" && record.status == "begin" {
+            client?.stop()
+        }
+    }
+}
+
+@Test func shutdownCannotBeFollowedByRegisteredRequest() async throws {
+    let backendToClient = Pipe()
+    let clientToBackend = Pipe()
+    let hook = StopOnDispatch()
+    let client = RivetClient(
+        input: backendToClient.fileHandleForReading,
+        output: clientToBackend.fileHandleForWriting,
+        diagnosticSink: { hook.receive($0) }
+    )
+    hook.client = client
+    defer {
+        client.stop()
+        try? backendToClient.fileHandleForWriting.close()
+        try? clientToBackend.fileHandleForWriting.close()
+        try? clientToBackend.fileHandleForReading.close()
+    }
+    try writeFrame(RivetFrame(type: .hello, id: 0, payload: try encodeRivetValue(
+        .list([.string("rivet"), .int64(Int64(rivetProtocolVersion))])
+    )), to: backendToClient.fileHandleForWriting)
+    try client.start()
+
+    // The diagnostic hook stops the client after registration but before
+    // Request serialization, giving a deterministic shutdown race.
+    do {
+        _ = try await client.call("must-not-be-sent")
+        Issue.record("stopped request unexpectedly succeeded")
+    } catch ClientError.stopped {
+        // Expected.
+    } catch {
+        Issue.record("unexpected error: \(error)")
+    }
+    try clientToBackend.fileHandleForWriting.close()
+    let wire = clientToBackend.fileHandleForReading.readDataToEndOfFile()
+    let shutdown = try encodeRivetFrame(RivetFrame(type: .shutdown, id: 0))
+    #expect(wire == shutdown)
+}
+
+@Test func responseBeforeDeadlineCompletesNormally() async throws {
+    let harness = try makeClientHarness(maxPendingRequests: 1)
+    defer { harness.close() }
+    let task = Task {
+        try await harness.client.call("fast", responseTimeout: .seconds(5))
+    }
+    let request = try readFrame(harness.backendInput)
+    try writeFrame(RivetFrame(type: .response, id: request.id,
+                              payload: try encodeRivetValue(.int64(42))), to: harness.backendOutput)
+    #expect(try await task.value == .int64(42))
+    let next = Task { try await harness.client.call("next") }
+    let nextRequest = try readFrame(harness.backendInput)
+    #expect(try requestName(nextRequest) == "next")
+    try writeFrame(RivetFrame(type: .response, id: nextRequest.id,
+                              payload: try encodeRivetValue(.int64(7))), to: harness.backendOutput)
+    #expect(try await next.value == .int64(7))
+}
+
+@Test func excessiveResponseDeadlineIsRejected() async throws {
+    let harness = try makeClientHarness()
+    defer { harness.close() }
+    do {
+        _ = try await harness.client.call("invalid", responseTimeout: .seconds(86_401))
+        Issue.record("excessive deadline accepted")
+    } catch {
+        #expect(error as? RivetRPCResponseTimeout == .invalidDuration)
+    }
+}
