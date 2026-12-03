@@ -133,6 +133,12 @@ class EmbeddedBackendCore {
                               Value::List arguments,
                               CompletionHandler completion);
 
+  PendingCall request_for(std::string rpc_name, Value::List arguments,
+                          std::chrono::milliseconds timeout);
+  std::uint64_t request_async_for(std::string rpc_name, Value::List arguments,
+                                  std::chrono::milliseconds timeout,
+                                  CompletionHandler completion);
+
   void cancel(std::uint64_t request_id);
   void set_event_handler(EventHandler handler);
 
@@ -144,9 +150,15 @@ class EmbeddedBackendCore {
                        std::string message = {},
                        std::optional<std::uint64_t> request_id = std::nullopt)
       noexcept;
+  PendingCall request_impl(std::string rpc_name, Value::List arguments,
+                           std::optional<std::chrono::milliseconds> timeout);
+  std::uint64_t request_async_impl(std::string rpc_name, Value::List arguments,
+                                   CompletionHandler completion,
+                                   std::optional<std::chrono::milliseconds> timeout);
   void submit_request(std::uint64_t id,
                       std::string rpc_name,
-                      Value::List arguments);
+                      Value::List arguments,
+                      std::optional<std::chrono::milliseconds> timeout);
   void racket_main(std::unique_ptr<ServerEndpoints> server) noexcept;
   void reader_main() noexcept;
   void deadline_main() noexcept;
