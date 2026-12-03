@@ -6,6 +6,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include "rivet/detail/pending_request_registry.hpp"
@@ -82,6 +83,7 @@ class BackendCompletionRegistry final {
       return;
     }
 
+    error = normalize_error(error);
     if (pending->promise != nullptr) {
       try {
         pending->promise->set_exception(error);
@@ -100,6 +102,7 @@ class BackendCompletionRegistry final {
   }
 
   void reject_all(std::exception_ptr error) noexcept {
+    error = normalize_error(error);
     pending_.drain([&](Pending request) {
       if (request.promise != nullptr) {
         try {
@@ -119,6 +122,19 @@ class BackendCompletionRegistry final {
   std::size_t size() const { return pending_.size(); }
 
  private:
+  // std::promise::set_exception requires a non-null exception_ptr.
+  // Keep callback failures equally explicit when a transport has no exception.
+  static std::exception_ptr normalize_error(std::exception_ptr error) noexcept {
+    if (error) {
+      return error;
+    }
+    try {
+      throw std::runtime_error("Rivet request failed without an exception");
+    } catch (...) {
+      return std::current_exception();
+    }
+  }
+
   struct Pending {
     std::unique_ptr<std::promise<Value>> promise;
     CompletionHandler completion;
