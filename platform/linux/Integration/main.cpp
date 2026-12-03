@@ -271,6 +271,38 @@ int main(int argc, char** argv) {
     backend.start();
     progress("backend started");
 
+    progress("checking explicit RPC response deadline");
+    auto explicit_timeout = backend.call_for("wait-for-cancel", {},
+                                             std::chrono::milliseconds(30));
+    if (explicit_timeout.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+      throw std::runtime_error("explicit timeout did not override default");
+    }
+    bool explicit_elapsed = false;
+    try {
+      (void)explicit_timeout.get();
+    } catch (std::runtime_error const& error) {
+      explicit_elapsed = std::string(error.what()) == "Rivet RPC response timeout";
+    }
+    if (!explicit_elapsed) {
+      throw std::runtime_error("explicit timeout produced wrong outcome");
+    }
+    auto callback_result = std::make_shared<std::promise<bool>>();
+    auto callback_future = callback_result->get_future();
+    backend.request_async_for("wait-for-cancel", {}, std::chrono::milliseconds(30),
+      [callback_result](auto result) {
+        bool elapsed = false;
+        try {
+          if (result.error) std::rethrow_exception(result.error);
+        } catch (std::runtime_error const& error) {
+          elapsed = std::string(error.what()) == "Rivet RPC response timeout";
+        } catch (...) {}
+        callback_result->set_value(elapsed);
+      });
+    if (callback_future.wait_for(std::chrono::seconds(3)) != std::future_status::ready ||
+        !callback_future.get()) {
+      throw std::runtime_error("explicit callback deadline failed");
+    }
+
     progress("checking automatic RPC response timeout");
     auto expired = backend.request("wait-for-cancel", {});
     if (expired.result.wait_for(std::chrono::seconds(15)) != std::future_status::ready) {
