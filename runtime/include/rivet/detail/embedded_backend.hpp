@@ -58,9 +58,28 @@ struct EmbeddedRuntimeConfig {
   std::optional<std::chrono::milliseconds> response_timeout;
 };
 
+class RPCResponseTimeout : public std::runtime_error {
+ public:
+  RPCResponseTimeout() : std::runtime_error("Rivet RPC response deadline elapsed") {}
+};
+
 struct PendingCall {
   std::uint64_t id{};
   std::future<Value> result;
+
+  // Caller-side wait only; the independent runtime deadline still applies.
+  // Wait for a response without blocking indefinitely on the future itself.
+  // On expiry the caller still owns the PendingCall and may cancel it; this
+  // does not silently abandon a live remote operation.
+  Value get_for(std::chrono::milliseconds timeout) {
+    if (timeout <= std::chrono::milliseconds::zero()) {
+      throw std::invalid_argument("Rivet RPC response timeout must be positive");
+    }
+    if (result.wait_for(timeout) != std::future_status::ready) {
+      throw RPCResponseTimeout();
+    }
+    return result.get();
+  }
 };
 
 struct CallResult {
