@@ -75,8 +75,12 @@ class BackendCompletionRegistry final {
       if (!expired) return false;
       auto request = std::move(expired->payload);
       expired.reset();
-      deliver_failure(request, std::make_exception_ptr(
-          std::runtime_error("Rivet RPC response timeout")));
+      // Construct the exception inside a catch boundary, including allocation failure.
+      try {
+        throw std::runtime_error("Rivet RPC response timeout");
+      } catch (...) {
+        deliver_failure(request, std::current_exception());
+      }
       return true;
     };
   }
@@ -122,17 +126,23 @@ class BackendCompletionRegistry final {
   std::size_t size() const { return pending_.size(); }
 
  private:
+  static std::exception_ptr normalize_error(std::exception_ptr error) noexcept {
+    if (error) return error;
+    try {
+      throw std::runtime_error("Rivet request failed without an exception");
+    } catch (...) {
+      return std::current_exception();
+    }
+  }
+
   struct Pending {
     std::unique_ptr<std::promise<Value>> promise;
     CompletionHandler completion;
   };
 
   static void deliver_failure(Pending& request, std::exception_ptr error) noexcept {
+    error = normalize_error(error);
     try {
-      if (!error) {
-        error = std::make_exception_ptr(
-            std::runtime_error("Rivet RPC failed without an exception"));
-      }
       if (request.promise != nullptr) {
         request.promise->set_exception(error);
       } else if (request.completion) {
