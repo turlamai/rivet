@@ -155,7 +155,11 @@ std::size_t SeriesModel::WindowStartNs(std::int64_t span_ns) const {
   if (samples_.empty() || span_ns < 0) {
     return 0;
   }
-  std::int64_t const cutoff = newest_ts() - span_ns;
+  auto const minimum = std::numeric_limits<std::int64_t>::min();
+  return LowerBoundNs(newest_ts() < minimum + span_ns ? minimum : newest_ts() - span_ns);
+}
+
+std::size_t SeriesModel::LowerBoundNs(std::int64_t cutoff) const {
   auto it = std::lower_bound(samples_.begin(), samples_.end(), cutoff,
                              [](Sample const& s, std::int64_t c) { return s.ts_ns < c; });
   return static_cast<std::size_t>(it - samples_.begin());
