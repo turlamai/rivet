@@ -33,7 +33,8 @@
     ;; generator-reserved names in emitted method bodies: the call-result
     ;; local, the async-handler lambda parameter, and the completion
     ;; parameter of the _async companions
-    "rivet_call" "rivet_result" "completion"))
+    "rivet_call" "rivet_result" "completion"
+    "rivet_timeout" "rivet_done" "rivet_future" "rivet_id" "backend_"))
 
 (define (identifier value keywords)
   (define raw
