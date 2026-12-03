@@ -9,12 +9,29 @@ enum RivetChartDecimation {
         }
         let origin = UInt64(bitPattern: samples[samples.startIndex].tsNs)
         let span = UInt64(bitPattern: samples[samples.endIndex - 1].tsNs) &- origin
+        // Advance exact integer boundaries with the same quotient/remainder
+        // recurrence as C++; no overflowing multiplication or float rounding.
+        let divisor = UInt64(budget)
+        let quotient = span / divisor
+        let remainder = span % divisor
+        var floorBoundary = quotient
+        var residue = remainder
+        var currentBucket = 0
         func bucket(_ i: Int) -> Int {
             guard span > 0 else { return 0 }
             let offset = UInt64(bitPattern: samples[i].tsNs) &- origin
-            if offset >= span { return budget - 1 }
-            let scaled = Double(offset) / Double(span) * Double(budget)
-            return scaled >= Double(budget) ? budget - 1 : Int(scaled)
+            while currentBucket < budget - 1 &&
+                offset >= floorBoundary + (residue == 0 ? 0 : 1) {
+                currentBucket += 1
+                floorBoundary += quotient
+                if residue >= divisor - remainder {
+                    floorBoundary += 1
+                    residue -= divisor - remainder
+                } else {
+                    residue += remainder
+                }
+            }
+            return currentBucket
         }
         var result: [Int] = []
         result.reserveCapacity(budget * 4)
