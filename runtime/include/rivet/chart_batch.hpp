@@ -69,6 +69,8 @@ class SeriesModel final {
   // Index of the first sample not older than newest_ts() - span_ns. The
   // samples are ts-ascending, so this is a lower_bound search.
   std::size_t WindowStartNs(std::int64_t span_ns) const;
+  // First sample at or after a shared absolute window boundary.
+  std::size_t LowerBoundNs(std::int64_t cutoff) const;
 
  private:
   void TrimToCapacity();
