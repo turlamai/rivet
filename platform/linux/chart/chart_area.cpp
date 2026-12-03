@@ -252,7 +252,7 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
   std::int64_t v_max = 0;
   bool have_values = false;
   for (auto const& entry : self->entries_) {
-    std::size_t const start = entry.model.WindowStartNs(self->span_ns_);
+    std::size_t const start = entry.model.LowerBoundNs(t_left);
     auto const* samples = entry.model.data();
     for (std::size_t i = start; i < entry.model.size(); ++i) {
       if (samples[i].ts_ns < t_left) {
@@ -384,12 +384,11 @@ void ChartArea::Draw(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
     }
     cairo_set_source_rgba(cr, color.red, color.green, color.blue, color.alpha);
 
-    std::size_t const start = entry.model.WindowStartNs(self->span_ns_);
+    std::size_t const start = entry.model.LowerBoundNs(t_left);
     auto const* samples = entry.model.data();
     bool pen_down = false;
     // Use the common time window, then preserve extrema per display bucket.
-    std::size_t visible = start;
-    while (visible < entry.model.size() && samples[visible].ts_ns < t_left) ++visible;
+    auto const visible = start;
     auto const budget = static_cast<std::size_t>(
         std::clamp(plot.width, 1.0, 16384.0));
     auto const selected = visible < entry.model.size()
