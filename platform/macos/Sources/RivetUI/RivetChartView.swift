@@ -191,7 +191,12 @@ public struct RivetChartView: View {
             let start = series.windowStart(spanNs: model.spanNs)
             var polyline = Path()
             var penDown = false
-            for index in start..<series.samples.count where series.samples[index].tsNs >= tLeft {
+            var visible = start
+            while visible < series.samples.count && series.samples[visible].tsNs < tLeft {
+                visible += 1
+            }
+            let budget = Int(min(max(plot.width, 1), 16_384))
+            for index in RivetChartDecimation.indices(series.samples[visible...], buckets: budget) {
                 let point = CGPoint(x: x(series.samples[index].tsNs), y: y(series.samples[index].value))
                 if !penDown {
                     polyline.move(to: point)
