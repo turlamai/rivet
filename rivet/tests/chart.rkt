@@ -169,7 +169,6 @@
   (check-equal? samples '((1 . 10)))
   (check-equal? first 0))
 
-
 (test-case "out-of-range samples cannot poison a live ring"
   (define series (make-chart-series "wire-bounds" #:capacity 2))
   (chart-series-append! series '((1 . 10) (2 . 20)))
