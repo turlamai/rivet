@@ -34,7 +34,17 @@
     ;; local, the async-handler lambda parameter, and the completion
     ;; parameter of the _async companions
     "rivet_call" "rivet_result" "completion"
-    "rivet_timeout" "rivet_done" "rivet_future" "rivet_id" "backend_"))
+    "rivet_timeout" "rivet_done" "rivet_future" "rivet_id" "backend_"
+    "alignas" "alignof" "and" "and_eq" "asm" "bitand" "bitor" "bool"
+    "char" "char8_t" "char16_t" "char32_t" "compl" "concept" "const"
+    "consteval" "constexpr" "constinit" "const_cast" "co_await" "co_return"
+    "co_yield" "decltype" "do" "double" "dynamic_cast" "explicit" "export"
+    "extern" "false" "float" "friend" "goto" "inline" "int" "long"
+    "mutable" "noexcept" "not" "not_eq" "nullptr" "or" "or_eq" "register"
+    "reinterpret_cast" "requires" "short" "signed" "sizeof" "static"
+    "static_assert" "static_cast" "thread_local" "true" "try" "typedef"
+    "typeid" "union" "unsigned" "using" "virtual" "void" "volatile"
+    "wchar_t" "xor" "xor_eq" "break" "catch" "continue"))
 
 (define (identifier value keywords)
   (define raw
@@ -187,6 +197,14 @@
   (check-unique-native-names!
    "C++ schema types"
    (append
+    (for/list ([reserved (in-list '("API" "Result" "detail" "Event"
+                                    "decode_event" "kModuleName" "kEntryName"
+                                    "kDisplayName" "kVersion" "kBuild"
+                                    "kIdentifier" "kReleaseChannel"))])
+      (cons reserved "C++ reserved generated name"))
+    (for/list ([event (in-list events)])
+      (cons (cpp-event-type-name event)
+            (format "Event ~a" (schema-event-name event))))
     (for/list ([record (in-list records)])
       (cons (record-native-name (schema-record-name record) cpp-id)
             (format "Record ~a" (schema-record-name record))))
@@ -199,7 +217,7 @@
     ;; A schema type named after a runtime/generated identifier would shadow it
     ;; inside the single generated file.
     (for/list ([reserved (in-list '("RivetValue" "RivetClient" "RivetAPI"
-                                    "RivetEvent" "RivetGeneratedException"
+                                    "RivetEvent" "RivetDeviceAPI" "RivetGeneratedException"
                                     "RivetGeneratedConfig"))])
       (cons reserved "Kotlin reserved generated name"))
     (for/list ([record (in-list records)])
@@ -240,6 +258,7 @@
   (check-unique-native-names!
    "Swift API"
    (append
+    (list (cons "client" "RivetAPI stored property"))
     (for/list ([info (in-list rpcs)])
       (cons (swift-id (schema-rpc-name info))
             (format "RPC ~a" (schema-rpc-name info))))
@@ -283,6 +302,7 @@
   (check-unique-native-names!
    "C++ API"
    (append
+    (list (cons "API" "C++ generated constructor"))
     (append*
      (for/list ([info (in-list rpcs)])
        (define name (cpp-id (schema-rpc-name info)))
