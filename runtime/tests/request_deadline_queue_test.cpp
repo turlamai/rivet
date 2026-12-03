@@ -102,6 +102,18 @@ void completion_deadlines() {
   assert(!callback());
   assert(callbacks == 1);
 
+  // Null errors use the same terminal contract as the merged native registry.
+  auto missing_error = registry.insert_future();
+  assert(registry.arm_deadline(missing_error.id, now));
+  registry.fail(missing_error.id, {});
+  assert(!registry.next_deadline());
+  try {
+    (void)missing_error.result.get();
+    assert(false);
+  } catch (std::runtime_error const& error) {
+    assert(std::string(error.what()) == "Rivet request failed without an exception");
+  }
+
   auto normal = registry.insert_future();
   assert(registry.arm_deadline(normal.id, now));
   registry.resolve(normal.id, 42);
