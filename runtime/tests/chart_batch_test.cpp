@@ -1,6 +1,6 @@
 #include "rivet/chart_batch.hpp"
 #include "rivet/chart_decimation.hpp"
-#include <limits>
+#include "rivet/chart_geometry.hpp"
 #include <functional>
 
 #include <cassert>
@@ -165,6 +165,30 @@ void test_model_trim_and_reset() {
   assert(model.watermark() == 0);
 }
 
+void test_chart_geometry_and_absolute_window() {
+  using namespace rivet::chart;
+  auto const lo = std::numeric_limits<std::int64_t>::min();
+  auto const hi = std::numeric_limits<std::int64_t>::max();
+  assert(WindowLeft(lo + 3, 10) == lo);
+  assert(IntegerDistance(hi, hi - 1) == 1);
+  assert(IntegerDistance(lo, hi) < 0);
+  auto a = hi, b = hi;
+  NormalizeRange(a, b);
+  assert(a == hi - 1 && b == hi);
+  a = 5; b = -5;
+  NormalizeRange(a, b);
+  assert(a == -5 && b == 5);
+  assert(!IntegerTick(static_cast<double>(hi)));
+  assert(IntegerTick(static_cast<double>(lo)) == lo);
+  assert(GridTicks(0, 1000, 1).size() == 128);
+  assert(GridTicks(1e18, 1e18, 1).size() == 1);
+  SeriesModel model;
+  model.ResetFromWindow({{lo, 0}, {lo + 3, 1}}, 2);
+  assert(model.WindowStartNs(10) == 0);
+  assert(model.LowerBoundNs(lo + 1) == 1);
+  assert(model.LowerBoundNs(0) == 2);
+}
+
 void test_plot_decimation() {
   using rivet::chart::DecimateForPlot;
   assert(DecimateForPlot(nullptr, 0, 100).empty());
@@ -193,6 +217,7 @@ void test_plot_decimation() {
 }  // namespace
 
 int main() {
+  test_chart_geometry_and_absolute_window();
   test_plot_decimation();
   test_decode_golden();
   test_roundtrip();
