@@ -1,4 +1,6 @@
 #include "rivet_chart_control.hpp"
+#include "rivet/chart_decimation.hpp"
+#include "rivet/chart_geometry.hpp"
 
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
@@ -105,7 +107,7 @@ std::string FormatDurationNs(std::int64_t ns) {
 }
 
 double NiceStep(double raw) {
-  if (raw <= 0) {
+  if (!std::isfinite(raw) || raw <= 0) {
     return 1.0;
   }
   double exponent = std::floor(std::log10(raw));
@@ -286,13 +288,13 @@ ChartControl::Geometry ChartControl::ComputeGeometry() const {
       any = true;
     }
   }
-  geometry.t_left = any ? geometry.newest - span_ns_ : 0;
+  geometry.t_left = rivet::chart::WindowLeft(geometry.newest, span_ns_);
 
   std::int64_t v_min = 0;
   std::int64_t v_max = 0;
   bool have = false;
   for (auto const& entry : entries_) {
-    std::size_t start = entry.model.WindowStartNs(span_ns_);
+    std::size_t start = entry.model.LowerBoundNs(geometry.t_left);
     auto const* samples = entry.model.data();
     for (std::size_t i = start; i < entry.model.size(); ++i) {
       if (samples[i].ts_ns < geometry.t_left) {
@@ -310,9 +312,6 @@ ChartControl::Geometry ChartControl::ComputeGeometry() const {
   if (!auto_scale_) {
     geometry.v_min = y_min_;
     geometry.v_max = y_max_;
-  } else if (have && v_min == v_max) {
-    geometry.v_min = v_min - 1;
-    geometry.v_max = v_max + 1;
   } else if (have) {
     geometry.v_min = v_min;
     geometry.v_max = v_max;
@@ -320,6 +319,7 @@ ChartControl::Geometry ChartControl::ComputeGeometry() const {
     geometry.v_min = -1;
     geometry.v_max = 1;
   }
+  rivet::chart::NormalizeRange(geometry.v_min, geometry.v_max);
   return geometry;
 }
 
@@ -350,10 +350,10 @@ void ChartControl::RebuildStatic(Geometry const& geometry) {
     Children().Append(dot);
   }
 
-  double v_range = static_cast<double>(geometry.v_max - geometry.v_min);
+  double v_range = rivet::chart::IntegerDistance(geometry.v_max, geometry.v_min);
   auto ValueToY = [&](std::int64_t v) {
     return geometry.top +
-           (1.0 - static_cast<double>(v - geometry.v_min) / (v_range > 0 ? v_range : 1.0)) *
+           (1.0 - rivet::chart::IntegerDistance(v, geometry.v_min) / (v_range > 0 ? v_range : 1.0)) *
                geometry.height;
   };
 
@@ -371,9 +371,10 @@ void ChartControl::RebuildStatic(Geometry const& geometry) {
 
   std::string const unit = entries_.empty() ? std::string() : entries_.front().spec.unit;
   double v_step = NiceStep(v_range / 2.618);
-  for (double v = std::ceil(static_cast<double>(geometry.v_min) / v_step) * v_step;
-       v <= static_cast<double>(geometry.v_max) + v_step * 0.001; v += v_step) {
-    double y = ValueToY(static_cast<std::int64_t>(v));
+  for (double v : rivet::chart::GridTicks(static_cast<double>(geometry.v_min), static_cast<double>(geometry.v_max), v_step)) {
+    auto const tick = rivet::chart::IntegerTick(v);
+    if (!tick) continue;
+    double y = ValueToY(*tick);
     if (y < geometry.top || y > geometry.top + geometry.height) {
       continue;
     }
@@ -385,15 +386,14 @@ void ChartControl::RebuildStatic(Geometry const& geometry) {
     line.Stroke(GridBrush());
     line.StrokeThickness(1);
     Children().Append(line);
-    AddLabel(FormatScaled(static_cast<std::int64_t>(v), unit), geometry.left - 6, y - 7, true);
+    AddLabel(FormatScaled(*tick, unit), geometry.left - 6, y - 7, true);
   }
 
   double t_step = NiceStep(static_cast<double>(span_ns_) / 2.618);
-  for (double t = std::ceil(static_cast<double>(geometry.t_left) / t_step) * t_step;
-       t <= static_cast<double>(geometry.newest) + t_step * 0.001; t += t_step) {
-    double x = geometry.left +
-               (t - static_cast<double>(geometry.t_left)) /
-                   static_cast<double>(std::max<std::int64_t>(span_ns_, 1)) * geometry.width;
+  for (double t : rivet::chart::GridTicks(0, static_cast<double>(span_ns_), t_step)) {
+    auto const age_ns = rivet::chart::IntegerTick(t);
+    if (!age_ns) continue;
+    double x = geometry.left + (1 - t / static_cast<double>(span_ns_)) * geometry.width;
     Line line;
     line.X1(x);
     line.Y1(geometry.top);
@@ -402,9 +402,7 @@ void ChartControl::RebuildStatic(Geometry const& geometry) {
     line.Stroke(GridBrush());
     line.StrokeThickness(1);
     Children().Append(line);
-    std::int64_t age = static_cast<std::int64_t>(
-        std::round(static_cast<double>(geometry.newest - static_cast<std::int64_t>(t)) / t_step) *
-        t_step);
+    std::int64_t age = *age_ns;
     AddLabel(age == 0 ? "now" : ("-" + FormatDurationNs(age)), x + 3,
              geometry.top + geometry.height + 6, false);
   }
@@ -436,7 +434,7 @@ void ChartControl::RebuildStatic(Geometry const& geometry) {
       continue;
     }
     double x = geometry.left +
-               static_cast<double>(marker.ts_ns - geometry.t_left) /
+               rivet::chart::IntegerDistance(marker.ts_ns, geometry.t_left) /
                    static_cast<double>(std::max<std::int64_t>(span_ns_, 1)) * geometry.width;
     Line line;
     line.X1(x);
@@ -465,21 +463,26 @@ void ChartControl::UpdateSeriesPolylines(Geometry const& geometry) {
   if (geometry.width <= 0 || geometry.height <= 0) {
     return;
   }
-  double v_range = static_cast<double>(geometry.v_max - geometry.v_min);
+  double v_range = rivet::chart::IntegerDistance(geometry.v_max, geometry.v_min);
   for (auto& entry : entries_) {
     auto points = entry.polyline.Points();
     points.Clear();
-    std::size_t start = entry.model.WindowStartNs(span_ns_);
+    std::size_t start = entry.model.LowerBoundNs(geometry.t_left);
     auto const* samples = entry.model.data();
-    for (std::size_t i = start; i < entry.model.size(); ++i) {
-      if (samples[i].ts_ns < geometry.t_left) {
-        continue;
-      }
+    // Use the common time window, then preserve extrema per display bucket.
+    auto const visible = start;
+    auto const budget = static_cast<std::size_t>(
+        std::clamp(geometry.width, 1.0, 16384.0));
+    auto const selected = visible < entry.model.size()
+        ? rivet::chart::DecimateForPlot(samples + visible, entry.model.size() - visible, budget)
+        : std::vector<std::size_t>{};
+    for (auto offset : selected) {
+      auto const i = visible + offset;
       double x = geometry.left +
-                 static_cast<double>(samples[i].ts_ns - geometry.t_left) /
+                 rivet::chart::IntegerDistance(samples[i].ts_ns, geometry.t_left) /
                      static_cast<double>(std::max<std::int64_t>(span_ns_, 1)) * geometry.width;
       double y = geometry.top +
-                 (1.0 - static_cast<double>(samples[i].value - geometry.v_min) /
+                 (1.0 - rivet::chart::IntegerDistance(samples[i].value, geometry.v_min) /
                             (v_range > 0 ? v_range : 1.0)) *
                      geometry.height;
       points.Append(winrt::Windows::Foundation::Point(
