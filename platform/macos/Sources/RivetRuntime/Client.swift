@@ -284,13 +284,16 @@ public final class RivetClient: @unchecked Sendable {
                             payload: encodeRivetValue(.list(values))
                         )
                     )
+                    // Capture an absolute monotonic deadline immediately after
+                    // the Request write, not when the timer task first runs.
+                    let deadline = responseTimeout.map { ContinuousClock().now.advanced(by: $0) }
                     if let cancelledID = cancellation.markRequestSent() {
                         cancel(cancelledID, identity: cancellation)
                     }
-                    if let responseTimeout {
+                    if let deadline {
                         let timer = Task { [weak self, weak cancellation] in
                             do {
-                                try await Task.sleep(for: responseTimeout)
+                                try await ContinuousClock().sleep(until: deadline, tolerance: .zero)
                                 guard let cancellation else { return }
                                 self?.expireResponse(id, identity: cancellation)
                             } catch {
