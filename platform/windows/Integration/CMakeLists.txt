@@ -32,7 +32,7 @@ add_executable(RivetFileDialogsTest
   file_dialogs_test.cpp
   ../system/system_services.cpp
 )
-target_compile_features(RivetFileDialogsTest PRIVATE cxx_std_17)
+target_compile_features(RivetFileDialogsTest PRIVATE cxx_std_20)
 target_include_directories(RivetFileDialogsTest PRIVATE ../system)
 target_link_libraries(RivetFileDialogsTest PRIVATE advapi32 comctl32 ole32 shell32 user32 uuid)
 enable_testing()
