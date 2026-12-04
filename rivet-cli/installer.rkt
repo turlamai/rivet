@@ -1,6 +1,10 @@
 #lang racket/base
 
-(require racket/file
+(require (only-in waybill/packaging/identity rivet-legacy-upgrade-code)
+         waybill/packaging/dmg
+         (prefix-in wb: waybill/packaging/msi)
+         (only-in waybill/packaging/license default-license-notice text->rtf)
+         racket/file
          racket/format
          racket/list
          racket/path
@@ -74,26 +78,7 @@
 ;; is SHA-256 rather than the RFC 4122 v5 SHA-1 so no extra dependency is
 ;; pulled in; the version/variant nibbles are still set so the value is a
 ;; well-formed UUID everywhere GUIDs are displayed.
-(define upgrade-code-namespace
-  "b2a3c0de5f4e4a678b2c1d0e9f6a7b88")
-
-(define (digest->hex digest)
-  (string-append*
-   (for/list ([byte (in-bytes digest)])
-     (string (string-ref "0123456789abcdef" (quotient byte 16))
-             (string-ref "0123456789abcdef" (remainder byte 16))))))
-
-(define (upgrade-code-for identifier)
-  (define digest
-    (sha256-bytes (bytes-append (string->bytes/utf-8 upgrade-code-namespace)
-                                (string->bytes/utf-8 identifier))))
-  (define hex (digest->hex digest))
-  (define variant
-    (string-ref "89ab" (remainder (string->number (substring hex 16 17) 16) 4)))
-  (string-append (substring hex 0 8) "-" (substring hex 8 12) "-"
-                 "5" (substring hex 13 16) "-"
-                 (string variant) (substring hex 17 20) "-"
-                 (substring hex 20 32)))
+(define upgrade-code-for rivet-legacy-upgrade-code)
 
 (define (wix-id prefix value)
   (string-append prefix
@@ -101,36 +86,6 @@
 
 ;; ---------------------------------------------------------------------------
 ;; MSI license page
-
-(define default-license-notice
-  "This software is distributed under the terms of its accompanying license. The complete license text ships with the application. By continuing the installation you accept those terms.")
-
-(define (rtf-escape-char ch)
-  (define code (char->integer ch))
-  (case ch
-    [(#\\) "\\\\"]
-    [(#\{) "\\{"]
-    [(#\}) "\\}"]
-    [(#\newline) "\\par\n"]
-    [(#\return) ""]
-    [(#\tab) "\\tab "]
-    [else
-     (cond
-       [(< code 128) (string ch)]
-       ;; RTF \uN takes a signed 16-bit code unit.
-       [(<= code #xFFFF)
-        (format "\\u~a?" (if (>= code #x8000) (- code #x10000) code))]
-       [else
-        (define value (- code #x10000))
-        (format "\\u~a?\\u~a?"
-                (+ #xD800 (quotient value #x400))
-                (+ #xDC00 (remainder value #x400)))])]))
-
-(define (text->rtf text)
-  (string-append
-   "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Segoe UI;}}\\fs18 "
-   (apply string-append (map rtf-escape-char (string->list text)))
-   "\\par}"))
 
 (define (project-license-text project)
   (for/or ([name (in-list '("LICENSE" "LICENSE.txt" "COPYING" "COPYING.txt"))])
@@ -301,13 +256,7 @@
 ;; extension cache, so the matching extension versions are installed on
 ;; demand right before the build.
 (define (ensure-wix-extensions! who wix)
-  (define version-output
-    (with-output-to-string (lambda () (system* wix "--version"))))
-  (define version-match (regexp-match #px"^[0-9]+\\.[0-9]+\\.[0-9]+" version-output))
-  (define version (and version-match (car version-match)))
-  (for ([extension (in-list '("WixToolset.UI.wixext" "WixToolset.Util.wixext"))])
-    (run! who wix "extension" "add" "-g"
-          (if version (string-append extension "/" version) extension))))
+  (wb:ensure-wix-extensions! wix))
 
 (define (create-windows-installer! project package production?)
   (define wix (or (find-executable-path "wix")
@@ -328,10 +277,7 @@
                         (project-version project)
                         architecture)))
   (ensure-wix-extensions! 'create-installer! wix)
-  (run! 'create-installer! wix "build" "-arch" architecture
-        "-ext" "WixToolset.UI.wixext"
-        "-ext" "WixToolset.Util.wixext"
-        "-o" (path->string output) (path->string source))
+  (wb:build-msi! source output #:architecture architecture #:wix wix)
   (when production?
     (sign-windows-production! output (load-windows-production-signing)))
   output)
@@ -340,24 +286,8 @@
 ;; Use ditto: Racket's recursive copy dereferences nested framework symlinks,
 ;; damaging the code-signature layout of an already signed app bundle.
 (define (create-plain-macos-dmg! project app output hdiutil)
-  (define ditto (find-executable-path "ditto"))
-  (unless ditto
-    (error 'create-installer! "ditto is required to preserve signed macOS app bundles"))
-  (define staging (project-path project ".rivet" "installer" "plain-dmg-staging"))
-  (delete-directory/files staging #:must-exist? #f)
-  (make-directory* staging)
-  (dynamic-wind
-    void
-    (lambda ()
-      (run! 'create-installer! ditto (path->string app)
-            (path->string (build-path staging (file-name-from-path app))))
-      (make-file-or-directory-link "/Applications"
-                                   (build-path staging "Applications"))
-      (run! 'create-installer! hdiutil "create" "-fs" "HFS+"
-            "-format" "UDZO" "-volname" (project-display-name project)
-            "-srcfolder" (path->string staging) (path->string output)))
-    (lambda ()
-      (delete-directory/files staging #:must-exist? #f))))
+  (build-dmg! app output #:volume-name (project-display-name project)
+              #:hdiutil hdiutil))
 
 (define (create-macos-installer! project app production?)
   (define hdiutil (find-executable-path "hdiutil"))
@@ -368,9 +298,10 @@
                           (project-name project)
                           (project-version project))))
   (make-directory* (project-path project "dist"))
-  (when (file-exists? output) (delete-file output))
   (if (project-dmg-background project)
-      (create-branded-macos-dmg! project app output hdiutil)
+      (begin
+        (when (file-exists? output) (delete-file output))
+        (create-branded-macos-dmg! project app output hdiutil))
       (create-plain-macos-dmg! project app output hdiutil))
   (when production?
     (define settings (load-macos-production-signing))

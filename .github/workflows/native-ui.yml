@@ -28,6 +28,7 @@ jobs:
           bash .github/scripts/apt-retry.sh --sudo install --yes --no-install-recommends \
             at-spi2-core dbus-x11 libgtk-4-dev libsecret-1-dev \
             python3-pyatspi weston xwayland
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
           raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Package and exercise the GTK4 Taskboard on native Wayland
         shell: bash
@@ -67,7 +68,9 @@ jobs:
           version: '9.3'
       - name: Install Rivet
         shell: pwsh
-        run: raco pkg install --auto --no-docs --name rivet --link "$PWD"
+        run: |
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
+          raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Package and exercise the WinUI Taskboard
         shell: pwsh
         run: |
@@ -128,7 +131,9 @@ jobs:
           variant: CS
           version: '9.3'
       - name: Install Rivet
-        run: raco pkg install --auto --no-docs --name rivet --link "$PWD"
+        run: |
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
+          raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Package and exercise the SwiftUI Taskboard
         shell: bash
         run: |

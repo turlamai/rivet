@@ -5,7 +5,8 @@
 ;; dpkg-deb --build --root-owner-group stamps root ownership on every entry
 ;; (what a real package would carry) while running as the CI user.
 
-(require racket/file
+(require waybill/packaging/deb
+         racket/file
          racket/format
          racket/path
          racket/string
@@ -126,14 +127,7 @@
             " Debian and Ubuntu image) before building the deb installer")))
   (define root (stage-deb-root! project package))
   (define output (deb-installer-path project))
-  (make-directory* (path-only output))
-  (when (file-exists? output) (delete-file output))
-  ;; --root-owner-group keeps the build unprivileged while recording the
-  ;; root:root ownership a system package installs with.
-  (run! 'create-deb! dpkg-deb
-        "--root-owner-group" "--build"
-        (path->string root) (path->string output))
-  output)
+  (build-deb! root output #:dpkg-deb dpkg-deb))
 
 (module+ test-support
   (provide stage-deb-root!

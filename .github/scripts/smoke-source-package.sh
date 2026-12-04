@@ -70,6 +70,10 @@ mkdir -p "$user_home" "$work"
 # Force applies only to the fresh user scope: it lets the archive shadow a
 # maintainer machine's installation-scope link. The pkg-directory assertion
 # below proves all commands resolve this exact archive, not the checkout.
+# This isolated profile needs the same integration baseline as CI.
+# Drop the source pin when the required API is available from the catalog.
+PLTUSERHOME="$user_home" \
+  raco pkg install --auto --no-docs --scope user --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
 PLTUSERHOME="$user_home" \
   raco pkg install --auto --no-docs --scope user --force --name rivet "$archive"
 

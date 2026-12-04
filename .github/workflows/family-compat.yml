@@ -27,7 +27,9 @@ jobs:
           variant: CS
           version: '9.3'
       - name: Install Rivet
-        run: raco pkg install --auto --no-docs --name rivet --link "$PWD"
+        run: |
+          raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#ccb6ae6f1e3bfabb477d673c13efd5ea6e0afbda"
+          raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Update family packages to latest
         run: raco pkg update --auto --no-docs keel
       - name: Test

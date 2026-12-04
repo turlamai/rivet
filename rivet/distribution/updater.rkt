@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require json
+(require (only-in waybill verify-artifact! download-artifact!)
+         json
          net/http-client
          net/url
          racket/file
@@ -431,17 +432,9 @@
 
 (define (verify-update-artifact! candidate path)
   (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected" (update-artifact-size artifact)
-                           "actual" (file-size path)))
-  (define actual (string-downcase (sha256-file/hex path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected" (update-artifact-sha256 artifact)
-                           "actual" actual))
+  (verify-artifact! path
+                    (update-artifact-size artifact)
+                    (update-artifact-sha256 artifact))
   path)
 
 (define (download-update config candidate destination
@@ -472,36 +465,14 @@
   (define maximum (updater-config-maximum-download-bytes config))
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
-  (make-parent-directory* destination)
-  (define temporary (path-add-extension destination #".partial"))
-  (when (file-exists? temporary) (delete-file temporary))
-  (call-with-partial-cleanup
-   temporary
-   (lambda ()
-     (call-with-update-response
-      'download-update (update-artifact-url artifact)
-      (lambda (status headers body-in)
-        (call-with-output-file temporary
-          #:exists 'truncate/replace
-          #:mode 'binary
-          (lambda (out)
-            ;; Bound the stream to the signed size, not merely the looser
-            ;; configured ceiling, so progress never exceeds 100% before a
-            ;; malformed response is rejected.
-            (copy-limited! body-in out (update-artifact-size artifact)
-                           #:who 'download-update
-                           #:on-progress on-progress
-                           #:progress-every
-                           (or configured-progress-every
-                               (max 1
-                                    (quotient
-                                     (update-artifact-size artifact)
-                                     100)))
-                           #:stall-seconds stall-timeout-seconds
-                           #:total-seconds total-timeout-seconds)))))
-     (verify-update-artifact! candidate temporary)
-     (rename-file-or-directory temporary destination #t)
-     destination)))
+  (download-artifact! (update-artifact-url artifact) destination
+                      #:size (update-artifact-size artifact)
+                      #:sha256 (update-artifact-sha256 artifact)
+                      #:maximum-bytes maximum
+                      #:on-progress on-progress
+                      #:progress-every configured-progress-every
+                      #:stall-timeout-seconds stall-timeout-seconds
+                      #:total-timeout-seconds total-timeout-seconds))
 
 (define (make-install-plan candidate downloaded-path
                            #:backup-path [backup-path #f]

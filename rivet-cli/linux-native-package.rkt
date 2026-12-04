@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require racket/file
+(require (prefix-in wb: waybill/packaging/linux-metadata)
+         racket/file
          racket/format
          racket/path
          racket/string
@@ -24,32 +25,25 @@
 ;; contain capitals or underscores, so fold them per convention. The install
 ;; path (/opt/<name>) keeps the project spelling.
 (define (deb-package-name project)
-  (define folded
-    (regexp-replace* #px"[^a-z0-9+.-]"
-                     (string-downcase (project-name project))
-                     "-"))
-  (if (regexp-match? #px"^[a-z0-9]" folded)
-      folded
-      (string-append "app-" folded)))
+  (wb:rivet-deb-package-name (project-name project)))
 
-;; Debian architecture naming: x86_64 is amd64, aarch64 is arm64.
+;; Preserve legacy fallback on architectures outside the supported set.
 (define (deb-architecture)
   (case (system-type 'arch)
-    [(aarch64 arm64) "arm64"]
+    [(x86_64 amd64 aarch64 arm64) (wb:deb-architecture)]
     [else "amd64"]))
 
 (define (rpm-package-name project)
-  (regexp-replace* #px"[^a-zA-Z0-9._+-]" (project-name project) "-"))
+  (wb:rivet-rpm-package-name (project-name project)))
 
-;; rpm architecture naming matches the toolchain triple.
 (define (rpm-architecture)
   (case (system-type 'arch)
-    [(aarch64 arm64) "aarch64"]
+    [(x86_64 amd64 aarch64 arm64) (wb:rpm-architecture)]
     [else "x86_64"]))
 
 (define (appimage-architecture)
   (case (system-type 'arch)
-    [(aarch64 arm64) "aarch64"]
+    [(x86_64 amd64 aarch64 arm64) (wb:appimage-architecture)]
     [else "x86_64"]))
 
 ;; Installed payload layout shared by deb and rpm: the verified tar.gz

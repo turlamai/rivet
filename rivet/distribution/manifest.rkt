@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require json
+(require (only-in waybill/manifest/envelope write-signed-envelope verify-signed-envelope)
+         json
          racket/list
          racket/match
          racket/port
@@ -238,14 +239,6 @@
    rollout
    artifacts))
 
-(define (signed-wrapper payload key-id signature)
-  (hasheq 'schema manifest-schema-version
-          'payload (bytes->base64-string payload)
-          'signature
-          (hasheq 'algorithm "ed25519"
-                  'key_id key-id
-                  'value (bytes->base64-string signature))))
-
 (define (write-signed-manifest manifest private-key key-id [out (current-output-port)])
   (unless (and (string? key-id) (not (string=? key-id "")))
     (raise-argument-error 'write-signed-manifest "non-empty string?" key-id))
@@ -254,8 +247,8 @@
   ;; publisher must never be able to produce a signed manifest that every
   ;; client will reject.
   (void (payload-bytes->manifest payload))
-  (write-json (signed-wrapper payload key-id (ed25519-sign private-key payload)) out)
-  (newline out))
+  (write-signed-envelope payload key-id
+                         (lambda (bytes) (ed25519-sign private-key bytes)) out))
 
 (define (read-wrapper input)
   (define value (read-complete-json 'read-signed-manifest input))
@@ -300,21 +293,21 @@
   ;; primary `public-key`) or one of the trusted entries (verified with
   ;; that entry's own public key); anything else is rejected, and a trusted
   ;; id whose signature does not verify under its paired key fails closed.
-  (define-values (payload key-id signature) (read-wrapper input))
-  (define trusted-entry
-    (and trusted-keys
-         (assf (lambda (trusted-id) (string=? trusted-id key-id)) trusted-keys)))
-  (define verifying-key
-    (cond
-      [trusted-entry (cdr trusted-entry)]
-      [(not expected-key-id) public-key]
-      [(string=? expected-key-id key-id) public-key]
-      [else
-       (raise-arguments-error 'verify-signed-manifest
-                              "manifest was signed by an unexpected key"
-                              "expected" expected-key-id
-                              "trusted" (if trusted-keys (map car trusted-keys) '())
-                              "actual" key-id)]))
-  (unless (ed25519-verify verifying-key payload signature)
-    (error 'verify-signed-manifest "Ed25519 manifest signature verification failed"))
-  (payload-bytes->manifest payload))
+  (verify-signed-envelope
+   input
+   (lambda (key-id)
+      (define trusted-entry
+        (and trusted-keys
+             (assf (lambda (trusted-id) (string=? trusted-id key-id)) trusted-keys)))
+      (cond
+          [trusted-entry (cdr trusted-entry)]
+          [(not expected-key-id) public-key]
+          [(string=? expected-key-id key-id) public-key]
+          [else
+           (raise-arguments-error 'verify-signed-manifest
+                                  "manifest was signed by an unexpected key"
+                                  "expected" expected-key-id
+                                  "trusted" (if trusted-keys (map car trusted-keys) '())
+                                  "actual" key-id)]))
+   ed25519-verify
+   payload-bytes->manifest))

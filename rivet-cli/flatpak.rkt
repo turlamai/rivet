@@ -14,7 +14,8 @@
 ;; recipe (hosted runners have no /dev/fuse). Updates are owned by Flatpak's
 ;; remote machinery, so the bundle is not part of the signed self-update feed.
 
-(require racket/file
+(require (only-in waybill/packaging/flatpak build-flatpak!)
+         racket/file
          racket/format
          racket/list
          racket/path
@@ -181,23 +182,6 @@
    #:exec (project-linux-binary-name project)
    #:icon-name (and (project-linux-icon project) (flatpak-app-id project))))
 
-(define (run-flatpak-command! who executable . arguments)
-  (unless executable
-    (raise-arguments-error who "required executable was not found"))
-  ;; Stream the builder's own diagnostics to stderr: a truncated capture in
-  ;; the exception message hides the failing module, and flatpak-builder's
-  ;; progress is useful in CI logs.
-  (define status
-    (parameterize ([current-output-port (current-error-port)])
-      (apply system*/exit-code executable arguments)))
-  (unless (zero? status)
-    (raise-arguments-error
-     who
-     "external command failed"
-     "executable" executable
-     "arguments" arguments
-     "exit-code" status)))
-
 (define (quiet-command? executable . arguments)
   (and executable
        (parameterize ([current-output-port (open-output-nowhere)]
@@ -276,22 +260,11 @@
                       #:icon icon
                       #:desktop-name desktop-name)
                      out)))])
-     (define repo (build-path stage "flatpak-repo"))
-     (define build-dir (build-path stage "flatpak-build"))
-     (parameterize ([current-directory stage])
-       (run-flatpak-command!
-        'create-flatpak-bundle!
-        flatpak-builder
-        "--user" "--force-clean" "--disable-rofiles-fuse"
-        (format "--repo=~a" (path->string repo))
-        (path->string build-dir)
-        (path->string manifest)))
-     (run-flatpak-command!
-      'create-flatpak-bundle!
-      flatpak "build-bundle"
-      (path->string repo)
-      (path->string output)
-      app-id "stable")
+     (parameterize ([current-output-port (current-error-port)])
+       (build-flatpak! manifest output
+                       #:app-id app-id
+                       #:builder flatpak-builder
+                       #:flatpak flatpak))
      (write-sha256-sidecar! output)
      output)
    (lambda ()

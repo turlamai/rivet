@@ -1,7 +1,7 @@
 #lang racket/base
 
 (require (prefix-in keel: keel/semver)
-         racket/string)
+         (prefix-in wb: waybill/channel))
 
 (provide version?
          version-compare
@@ -29,20 +29,8 @@
 (define (version>=? a b) (not (= -1 (version-compare a b))))
 (define (version>? a b) (= 1 (version-compare a b)))
 
+;; Preserve the legacy memq return value for callers, not just a boolean.
 (define (valid-channel? value)
-  (memq value '(stable beta dev)))
+  (and (wb:valid-update-channel? value) (memq value '(stable beta dev))))
 
-(define (channel-accepts-version? channel value)
-  (unless (valid-channel? channel)
-    (raise-argument-error 'channel-accepts-version? "'stable, 'beta, or 'dev" channel))
-  (unless (version? value)
-    (raise-argument-error 'channel-accepts-version? "SemVer 2.0 version string" value))
-  (define core (car (string-split value "+")))
-  (define prerelease (regexp-match #px"^[0-9]+\\.[0-9]+\\.[0-9]+-(.+)$" core))
-  (case channel
-    [(stable) (not prerelease)]
-    [(beta)
-     (or (not prerelease)
-         (for/or ([part (in-list (string-split (cadr prerelease) "."))])
-           (regexp-match? #px"(?i:^beta(?:[.-]|$))" part)))]
-    [(dev) #t]))
+(define channel-accepts-version? wb:channel-accepts-version?)
