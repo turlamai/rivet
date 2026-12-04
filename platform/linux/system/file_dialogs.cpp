@@ -71,8 +71,9 @@ std::string ErrorMessage(GError* error) {
 }
 
 bool Cancelled(GError* error) {
-  return error && g_error_matches(error, GTK_DIALOG_ERROR,
-                                  GTK_DIALOG_ERROR_DISMISSED);
+  return error && (g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED) ||
+                   g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED) ||
+                   g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
 }
 
 struct OpenState final {
@@ -93,7 +94,19 @@ void FileDialogs::OpenFiles(
     GtkWindow* parent, std::string title, bool allow_multiple,
     bool select_folders, std::vector<FileDialogFilter> filters,
     OpenHandler completion) {
+  OpenFiles(parent, std::move(title), allow_multiple, select_folders,
+            std::move(filters), std::move(completion), nullptr);
+}
+
+void FileDialogs::OpenFiles(
+    GtkWindow* parent, std::string title, bool allow_multiple,
+    bool select_folders, std::vector<FileDialogFilter> filters,
+    OpenHandler completion, GCancellable* cancellable) {
   if (!completion) return;
+  if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+    completion(std::nullopt, {});
+    return;
+  }
   if (!available()) {
     completion(std::nullopt, "file dialogs require an initialized GTK display");
     return;
@@ -155,15 +168,15 @@ void FileDialogs::OpenFiles(
 
   if (select_folders) {
     if (allow_multiple) {
-      gtk_file_dialog_select_multiple_folders(dialog, parent, nullptr, callback,
+      gtk_file_dialog_select_multiple_folders(dialog, parent, cancellable, callback,
                                                state);
     } else {
-      gtk_file_dialog_select_folder(dialog, parent, nullptr, callback, state);
+      gtk_file_dialog_select_folder(dialog, parent, cancellable, callback, state);
     }
   } else if (allow_multiple) {
-    gtk_file_dialog_open_multiple(dialog, parent, nullptr, callback, state);
+    gtk_file_dialog_open_multiple(dialog, parent, cancellable, callback, state);
   } else {
-    gtk_file_dialog_open(dialog, parent, nullptr, callback, state);
+    gtk_file_dialog_open(dialog, parent, cancellable, callback, state);
   }
   g_object_unref(dialog);
 }
@@ -171,7 +184,19 @@ void FileDialogs::OpenFiles(
 void FileDialogs::SaveFile(
     GtkWindow* parent, std::string title, std::string suggested_name,
     std::vector<FileDialogFilter> filters, SaveHandler completion) {
+  SaveFile(parent, std::move(title), std::move(suggested_name),
+           std::move(filters), std::move(completion), nullptr);
+}
+
+void FileDialogs::SaveFile(
+    GtkWindow* parent, std::string title, std::string suggested_name,
+    std::vector<FileDialogFilter> filters, SaveHandler completion,
+    GCancellable* cancellable) {
   if (!completion) return;
+  if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+    completion(std::nullopt, {});
+    return;
+  }
   if (!available()) {
     completion(std::nullopt, "file dialogs require an initialized GTK display");
     return;
@@ -186,7 +211,7 @@ void FileDialogs::SaveFile(
   AddFilters(dialog, filters);
   auto* state = new SaveState{std::move(completion)};
   gtk_file_dialog_save(
-      dialog, parent, nullptr,
+      dialog, parent, cancellable,
       +[](GObject* source, GAsyncResult* result, gpointer user_data) {
         std::unique_ptr<SaveState> state(static_cast<SaveState*>(user_data));
         GError* error = nullptr;
