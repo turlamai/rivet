@@ -40,7 +40,7 @@
 ;; Batch layout, little-endian throughout:
 ;;   u32 magic  0x52564331 ("RVC1")
 ;;   u32 sample count
-;;   i64 absolute index of the first sample in this batch
+;;   u64 absolute index of the first sample in this batch
 ;;   count x (i64 timestamp-ns, i64 value)
 ;; The absolute index is the total number of samples ever appended to the
 ;; series at the moment the first batch sample was appended. A host that
@@ -49,6 +49,16 @@
 (define chart-batch-magic #x52564331)
 (define header-size 16)
 (define sample-size 16)
+(define i64-min (- (expt 2 63)))
+(define i64-max (sub1 (expt 2 63)))
+(define u64-max (sub1 (expt 2 64)))
+
+(define (wire-sample? sample)
+  (and (pair? sample)
+       (exact-integer? (car sample))
+       (<= 0 (car sample) i64-max)
+       (exact-integer? (cdr sample))
+       (<= i64-min (cdr sample) i64-max)))
 
 (struct chart-series
         (id           ; String, matches the series id the host renders
@@ -99,17 +109,14 @@
 ;; so it is an error rather than a silent reorder.
 (define (chart-series-append! series samples)
   (unless (and (list? samples)
-               (andmap (lambda (sample)
-                         (and (pair? sample)
-                              (exact-integer? (car sample))
-                              (not (negative? (car sample)))
-                              (exact-integer? (cdr sample))))
-                       samples))
+               (andmap wire-sample? samples))
     (raise-argument-error 'chart-series-append!
-                          "(listof (cons/c exact-nonnegative-integer? exact-integer?))"
+                          "(listof (cons/c nonnegative-int64? int64?))"
                           samples))
   (call-with-semaphore (chart-series-lock series)
     (lambda ()
+      (unless (<= (+ (chart-series-appended series) (length samples)) u64-max)
+        (raise-arguments-error 'chart-series-append! "absolute sample index exceeds uint64"))
       (define capacity (chart-series-capacity series))
       (define size (chart-series-size series))
       (define tail-index
@@ -117,6 +124,15 @@
              (modulo (+ (chart-series-head series) size -1) capacity)))
       (define tail-ts
         (and tail-index (vector-ref (chart-series-ts series) tail-index)))
+      ;; Validate the complete batch before overwriting any live ring slot.
+      (for/fold ([previous tail-ts]) ([sample (in-list samples)])
+        (define ts (car sample))
+        (when (and previous (<= ts previous))
+          (raise-arguments-error 'chart-series-append!
+                                 "timestamps must be strictly increasing"
+                                 "offending-timestamp" ts
+                                 "series-tail-timestamp" previous))
+        ts)
       (let loop ([remaining samples]
                  [size size]
                  [tail-ts tail-ts]
@@ -205,8 +221,9 @@
             (modulo (+ (chart-series-head series) (- position oldest-live)) capacity))
           (cons (vector-ref (chart-series-ts series) ring-index)
                 (vector-ref (chart-series-val series) ring-index))))
+      (define batch (chart-batch-encode samples first-index))
       (set-chart-series-drained! series appended)
-      (chart-batch-encode samples first-index))))
+      batch)))
 
 ;; -- Batch codec ------------------------------------------------------
 
@@ -225,27 +242,21 @@
      (* (bytes-ref bytes (+ offset 2)) 65536)
      (* (bytes-ref bytes (+ offset 3)) 16777216)))
 
-(define (check-sample sample who)
-  (unless (and (pair? sample)
-               (exact-nonnegative-integer? (car sample))
-               (exact-integer? (cdr sample)))
-    (raise-argument-error who
-                          "(cons/c exact-nonnegative-integer? exact-integer?)"
-                          sample)))
-
 (define (chart-batch-encode samples [first-index 0])
-  (unless (and (list? samples) (andmap (lambda (s) (check-sample s 'chart-batch-encode)) samples))
+  (unless (and (list? samples) (andmap wire-sample? samples))
     (raise-argument-error 'chart-batch-encode
-                          "(listof (cons/c exact-nonnegative-integer? exact-integer?))"
+                          "(listof (cons/c nonnegative-int64? int64?))"
                           samples))
-  (unless (exact-nonnegative-integer? first-index)
-    (raise-argument-error 'chart-batch-encode
-                          "exact-nonnegative-integer?" first-index))
+  (unless (and (exact-nonnegative-integer? first-index) (<= first-index u64-max))
+    (raise-argument-error 'chart-batch-encode "uint64?" first-index))
   (define count (length samples))
+  (unless (and (<= count #xffffffff) (<= (+ first-index count) u64-max))
+    (raise-arguments-error 'chart-batch-encode "batch index or count exceeds wire range"
+                           "first-index" first-index "count" count))
   (define batch (make-bytes (+ header-size (* count sample-size))))
   (write-u32-le! batch 0 chart-batch-magic)
   (write-u32-le! batch 4 count)
-  (write-i64-le! batch 8 first-index)
+  (integer->integer-bytes first-index 8 #f #f batch 8)
   (for ([sample (in-list samples)]
         [position (in-naturals)])
     (define base (+ header-size (* position sample-size)))

@@ -123,3 +123,23 @@ import Testing
     #expect(RivetChartView.formatDuration(1500).hasSuffix("µs"))
     #expect(RivetChartView.formatDuration(2_500_000_000) == "2.50s")
 }
+
+@Test func rejectedBatchPreservesWindowAndWatermark() {
+    var model = RivetChartSeriesModel(capacity: 2)
+    _ = model.apply(.init(firstIndex: 0, samples: [
+        .init(tsNs: 1, value: 10), .init(tsNs: 2, value: 20),
+    ]))
+    let before = model
+    #expect(model.apply(.init(firstIndex: 2, samples: [
+        .init(tsNs: 3, value: 30), .init(tsNs: 3, value: 40),
+    ])) == .gap)
+    #expect(model == before)
+    #expect(model.apply(.init(firstIndex: UInt64.max, samples: [
+        .init(tsNs: 3, value: 30),
+    ])) == .gap)
+    #expect(model == before)
+    #expect(model.apply(.init(firstIndex: 2, samples: [
+        .init(tsNs: 3, value: 30),
+    ])) == .appended)
+    #expect(model.watermark == 3)
+}

@@ -1,8 +1,12 @@
 #include "rivet/chart_batch.hpp"
+#include "rivet/chart_decimation.hpp"
+#include "rivet/chart_geometry.hpp"
+#include <functional>
 
 #include <cassert>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -108,6 +112,27 @@ void test_model_apply_states() {
   assert(model.newest_ts() == 4);
 }
 
+void test_rejected_batch_is_atomic() {
+  SeriesModel model(2);
+  model.ApplyBatch(MakeBatch({{1, 10}, {2, 20}}, 0));
+  for (auto const& batch : {MakeBatch({{3, 30}, {3, 40}}, 2),
+                            MakeBatch({{3, 30}}, std::numeric_limits<std::uint64_t>::max())}) {
+    bool threw = false;
+    try {
+      model.ApplyBatch(batch);
+    } catch (std::runtime_error const&) {
+      threw = true;
+    }
+    assert(threw);
+    assert(model.watermark() == 2);
+    assert(model.size() == 2);
+    assert(model.newest_ts() == 2);
+  }
+  assert(model.ApplyBatch(MakeBatch({{3, 30}}, 2)) ==
+         SeriesModel::ApplyResult::appended);
+  assert(model.watermark() == 3);
+}
+
 void test_model_window() {
   SeriesModel model;
   model.ApplyBatch(MakeBatch({{0, 0}, {100, 1}, {200, 2}, {10000, 3}}, 0));
@@ -140,14 +165,66 @@ void test_model_trim_and_reset() {
   assert(model.watermark() == 0);
 }
 
+void test_chart_geometry_and_absolute_window() {
+  using namespace rivet::chart;
+  auto const lo = std::numeric_limits<std::int64_t>::min();
+  auto const hi = std::numeric_limits<std::int64_t>::max();
+  assert(WindowLeft(lo + 3, 10) == lo);
+  assert(IntegerDistance(hi, hi - 1) == 1);
+  assert(IntegerDistance(lo, hi) < 0);
+  auto a = hi, b = hi;
+  NormalizeRange(a, b);
+  assert(a == hi - 1 && b == hi);
+  a = 5; b = -5;
+  NormalizeRange(a, b);
+  assert(a == -5 && b == 5);
+  assert(!IntegerTick(static_cast<double>(hi)));
+  assert(IntegerTick(static_cast<double>(lo)) == lo);
+  assert(GridTicks(0, 1000, 1).size() == 128);
+  assert(GridTicks(1e18, 1e18, 1).size() == 1);
+  SeriesModel model;
+  model.ResetFromWindow({{lo, 0}, {lo + 3, 1}}, 2);
+  assert(model.WindowStartNs(10) == 0);
+  assert(model.LowerBoundNs(lo + 1) == 1);
+  assert(model.LowerBoundNs(0) == 2);
+}
+
+void test_plot_decimation() {
+  using rivet::chart::DecimateForPlot;
+  assert(DecimateForPlot(nullptr, 0, 100).empty());
+  std::vector<Sample> samples;
+  for (int i = 0; i < 16384; ++i) samples.push_back({i, 0});
+  samples[123].value = 10000;
+  samples[124].value = -10000;
+  auto selected = DecimateForPlot(samples.data(), samples.size(), 800);
+  assert(selected.size() <= 3200);
+  assert(selected.front() == 0 && selected.back() == samples.size() - 1);
+  assert(std::adjacent_find(selected.begin(), selected.end(),
+                            std::greater_equal<std::size_t>{}) == selected.end());
+  assert(std::find(selected.begin(), selected.end(), 123) != selected.end());
+  assert(std::find(selected.begin(), selected.end(), 124) != selected.end());
+  assert(DecimateForPlot(samples.data(), 3, 10) == (std::vector<std::size_t>{0, 1, 2}));
+  assert(DecimateForPlot(samples.data(), samples.size(), 0).empty());
+
+  std::vector<Sample> extreme{
+      {std::numeric_limits<std::int64_t>::min(), 0}, {-4, 1}, {-3, -8},
+      {-2, 9}, {-1, 0}, {0, 1}, {1, 0}, {2, -3}, {3, 4},
+      {std::numeric_limits<std::int64_t>::max(), 0}};
+  auto edges = DecimateForPlot(extreme.data(), extreme.size(), 1);
+  assert(edges == (std::vector<std::size_t>{0, 2, 3, 9}));
+}
+
 }  // namespace
 
 int main() {
+  test_chart_geometry_and_absolute_window();
+  test_plot_decimation();
   test_decode_golden();
   test_roundtrip();
   test_rejects_malformed();
   test_model_apply_states();
   test_model_window();
+  test_rejected_batch_is_atomic();
   test_model_trim_and_reset();
   return 0;
 }
