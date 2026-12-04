@@ -280,6 +280,16 @@ class FileDialogs final {
       HWND owner, std::wstring const& title, std::wstring const& suggested_name,
       std::vector<FileDialogFilter> const& filters,
       FileDialogCancellation const& cancellation);
+ private:
+  static std::optional<std::vector<std::wstring>> OpenFilesImpl(
+      HWND owner, std::wstring const& title, bool allow_multiple,
+      bool select_folders, std::vector<FileDialogFilter> const& filters,
+      FileDialogCancellation const* cancellation);
+  static std::optional<std::wstring> SaveFileImpl(
+      HWND owner, std::wstring const& title, std::wstring const& suggested_name,
+      std::vector<FileDialogFilter> const& filters,
+      FileDialogCancellation const* cancellation);
+
 };
 
 }  // namespace rivet::system
