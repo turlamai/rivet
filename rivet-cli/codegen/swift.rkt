@@ -156,7 +156,7 @@
   ;; `rivetResult` is reserved: a schema arg named `result` used to
   ;; redeclare the emitted local (Swift rejects the shadow at compile).
   (format
-   "    public func ~a(~a) async throws -> ~a {\n        let rivetResult = try await client.call(~a, arguments: [~a])\n        return try decode_~a(rivetResult)\n    }\n"
+   "    public func ~a(~a) async throws -> ~a {\n        let rivetResult = try await self.client.call(~a, arguments: [~a])\n        return try decode_~a(rivetResult)\n    }\n"
    (swift-id (schema-rpc-name info)) params (swift-type result)
    (swift-string-literal (symbol->string (schema-rpc-name info))) encoded (type-key result)))
 

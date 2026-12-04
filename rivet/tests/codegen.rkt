@@ -6,9 +6,37 @@
          racket/list
          racket/path
          racket/string
+         (prefix-in keel: keel)
+         "../../rivet-cli/codegen/type-graph.rkt"
          "../../rivet-cli/codegen.rkt"
          "../../rivet-cli/project.rkt"
          "../../rivet-cli/scaffold.rkt")
+
+(test-case "codec graph rejects recursive record dependencies before expansion"
+  (define node
+    (keel:schema-record 'Node
+                        (list (keel:schema-field 'children
+                                                 (keel:list-type (keel:reference-type 'Node))))))
+  (parameterize ([current-records (list node)])
+    (check-exn #rx"recursive Rivet Record/type dependency"
+               (lambda () (all-types '() '() '() (list node) '())))))
+
+(test-case "codec graph rejects helper collisions independently of native names"
+  (define a (keel:schema-record 'Foo-Bar (list (keel:schema-field 'value keel:Int64))))
+  (define b (keel:schema-record 'Foo_Bar (list (keel:schema-field 'value keel:Int64))))
+  (parameterize ([current-records (list a b)])
+    (check-exn #rx"generated codec helper name collision"
+               (lambda () (all-types '() '() '() (list a b) '())))))
+
+(test-case "codec graph preserves dependency order and deduplicates shared types"
+  (define leaf (keel:schema-record 'Leaf (list (keel:schema-field 'value keel:Int64))))
+  (define root
+    (keel:schema-record 'Root
+                        (list (keel:schema-field 'first (keel:reference-type 'Leaf))
+                              (keel:schema-field 'rest (keel:list-type (keel:reference-type 'Leaf))))))
+  (parameterize ([current-records (list root leaf)])
+    (check-equal? (all-types '() '() '() (list root leaf) '())
+                  '(Int64 Leaf (List Leaf) Root))))
 
 (define temp-root (make-temporary-file "rivet-codegen-~a" 'directory))
 
@@ -671,6 +699,105 @@ RKT
      )
     (check-exn #rx"native API name collision"
                (lambda () (generate-clients! project)))
+
+    ;; Bounded-wait temporaries and the backend member must not be shadowed
+    ;; by user-defined RPC arguments.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (probe [rivet-timeout : Int64] [rivet-done : Int64]
+                   [rivet-future : Int64] [rivet-id : Int64]
+                   [backend_ : Int64] : Int64)
+  (+ rivet-timeout rivet-done rivet-future rivet-id backend_))
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (void (generate-clients! project))
+    (define reserved-cpp (file->string windows-header))
+    (for ([name (in-list '("rivet_rivet_timeout" "rivet_rivet_done"
+                          "rivet_rivet_future" "rivet_rivet_id" "rivet_backend_"))])
+      (check-true (string-contains? reserved-cpp (string-append "std::int64_t " name)))
+      (check-true (string-contains? reserved-cpp (string-append "detail::encode_Int64(" name ")"))))
+
+    ;; C++17/20 hard keywords must be normalized before source emission.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (concept [int : Int64] [requires : Int64] [nullptr : Int64] : Int64)
+  (+ int requires nullptr))
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (void (generate-clients! project))
+    (define keyword-cpp20 (file->string windows-header))
+    (check-true (string-contains? keyword-cpp20 "rivet_concept(std::int64_t rivet_int, std::int64_t rivet_requires, std::int64_t rivet_nullptr)"))
+
+    ;; Generated namespace types and event payload types cannot collide.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-record Result ([value : Int64]))
+(define-rpc (echo-result [value : Result] : Result) value)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (check-exn #rx"C[+][+] schema types native API name collision"
+               (lambda () (generate-clients! project)))
+
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-record ProgressEvent ([value : Int64]))
+(define-event progress : Int64)
+(define-rpc (echo-progress [value : ProgressEvent] : ProgressEvent) value)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (check-exn #rx"C[+][+] schema types native API name collision"
+               (lambda () (generate-clients! project)))
+
+    ;; A parameter named client must not shadow the transport receiver.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (echo-client [client : String] : String) client)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (call-with-output-file (build-path project-root "rivet.rktd")
+      #:exists 'truncate/replace
+      (lambda (out) (write (hash-set base-config 'device-rpcs '(echo-client)) out)))
+    (void (generate-clients! (load-project project-root)))
+    (define receiver-swift
+      (file->string (build-path project-root "macos-host" "Sources" "RivetHost" "GeneratedBackend.swift")))
+    (define receiver-kotlin (file->string kotlin-generated))
+    (check-true (string-contains? receiver-swift "self.client.call("))
+    (check-true (string-contains? receiver-swift "func echo_client(client: String)"))
+    (check-true (string-contains? receiver-kotlin "this.client.call("))
+    (check-true (string-contains? receiver-kotlin "fun echo_client(client: String)"))
+    (call-with-output-file (build-path project-root "rivet.rktd")
+      #:exists 'truncate/replace
+      (lambda (out) (write (hash-set base-config 'device-rpcs '()) out)))
 
     ;; Event case names are normalized too and need the same collision safety.
     (write-backend!
