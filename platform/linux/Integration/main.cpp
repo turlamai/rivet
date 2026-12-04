@@ -16,6 +16,8 @@
 #include <vector>
 
 #include <gio/gio.h>
+#include <gtk/gtk.h>
+#include <thread>
 
 #include "backend.hpp"
 #include "system_services.hpp"
@@ -197,6 +199,58 @@ int run_system_self_check(std::vector<std::string> const& arguments) {
   return 0;
 }
 
+// Run only inside an isolated graphical CI session, never on the user's
+// desktop: these checks intentionally replace the system clipboard.
+int run_clipboard_probe() {
+  require(gtk_init_check(), "clipboard probe requires a GTK display");
+  using namespace std::chrono;
+  auto pump_until = [](auto predicate, milliseconds limit) {
+    auto const deadline = steady_clock::now() + limit;
+    do {
+      // Bound dispatch even if unrelated event sources stay ready.
+      for (int i = 0; i < 32; ++i) {
+        if (!g_main_context_iteration(nullptr, FALSE)) break;
+      }
+      if (predicate()) return true;
+      std::this_thread::sleep_for(milliseconds(1));
+    } while (steady_clock::now() < deadline);
+    return predicate();
+  };
+  auto clipboard = std::make_unique<rivet::system::Clipboard>();
+  int obsolete = 0;
+  int errors = 0;
+  std::optional<std::string> latest;
+  clipboard->set_change_handler([&](auto, auto) { ++obsolete; });
+  clipboard->write_text("rivet obsolete");
+  clipboard->set_change_handler([&](auto text, auto error) {
+    if (!error.empty()) ++errors;
+    latest = std::move(text);
+  });
+  for (int i = 0; i < 32; ++i) {
+    clipboard->write_text("rivet change " + std::to_string(i));
+  }
+  require(pump_until([&] { return latest == "rivet change 31"; }, seconds(5)),
+          "latest clipboard observation was not delivered");
+  require(obsolete == 0 && errors == 0,
+          "obsolete or cancelled observation escaped generation guard");
+
+  int stopped = 0;
+  clipboard->set_change_handler([&](auto, auto) { ++stopped; });
+  clipboard->write_text("rivet stop");
+  clipboard->set_change_handler({});
+  pump_until([] { return false; }, milliseconds(100));
+  require(stopped == 0, "stopped observation delivered a callback");
+
+  int destroyed = 0;
+  clipboard->set_change_handler([&](auto, auto) { ++destroyed; });
+  clipboard->write_text("rivet destroy");
+  clipboard.reset();
+  pump_until([] { return false; }, milliseconds(100));
+  require(destroyed == 0, "destroyed clipboard delivered a callback");
+  std::cout << "Rivet Linux clipboard observation checks passed\\n";
+  return 0;
+}
+
 int run_shutdown_probe(std::filesystem::path marker) {
   rivet::system::InstallShutdownHook([marker = std::move(marker)] {
     std::ofstream output(marker);
@@ -217,6 +271,14 @@ int main(int argc, char** argv) {
       return run_system_self_check(arguments);
     } catch (std::exception const& error) {
       std::cerr << "Rivet Linux system adapter failure: " << error.what() << "\n";
+      return 1;
+    }
+  }
+  if (arguments.size() == 1 && arguments.front() == "--clipboard-probe") {
+    try {
+      return run_clipboard_probe();
+    } catch (std::exception const& error) {
+      std::cerr << "Rivet Linux clipboard probe failure: " << error.what() << "\\n";
       return 1;
     }
   }
