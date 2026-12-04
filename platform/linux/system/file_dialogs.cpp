@@ -76,6 +76,17 @@ bool Cancelled(GError* error) {
                    g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
 }
 
+// Application callbacks may throw; never unwind through a GAsyncReadyCallback.
+// Invoke exactly once, including synchronous cancellation and unavailable paths.
+template <class Handler, class Result>
+void Complete(Handler& handler, Result&& result, std::string error) noexcept {
+  try {
+    handler(std::forward<Result>(result), std::move(error));
+  } catch (...) {
+    g_warning("Rivet file dialog completion callback failed");
+  }
+}
+
 struct OpenState final {
   FileDialogs::OpenHandler completion;
   bool multiple{};
@@ -104,11 +115,11 @@ void FileDialogs::OpenFiles(
     OpenHandler completion, GCancellable* cancellable) {
   if (!completion) return;
   if (cancellable && g_cancellable_is_cancelled(cancellable)) {
-    completion(std::nullopt, {});
+    Complete(completion, std::nullopt, {});
     return;
   }
   if (!available()) {
-    completion(std::nullopt, "file dialogs require an initialized GTK display");
+    Complete(completion, std::nullopt, "file dialogs require an initialized GTK display");
     return;
   }
 
@@ -158,11 +169,11 @@ void FileDialogs::OpenFiles(
       bool cancelled = Cancelled(error);
       std::string message = cancelled ? std::string() : ErrorMessage(error);
       if (cancelled) g_error_free(error);
-      state->completion(std::nullopt, std::move(message));
+      Complete(state->completion, std::nullopt, std::move(message));
     } else if (!path_error.empty()) {
-      state->completion(std::nullopt, std::move(path_error));
+      Complete(state->completion, std::nullopt, std::move(path_error));
     } else {
-      state->completion(std::move(paths), {});
+      Complete(state->completion, std::move(paths), {});
     }
   };
 
@@ -194,11 +205,11 @@ void FileDialogs::SaveFile(
     GCancellable* cancellable) {
   if (!completion) return;
   if (cancellable && g_cancellable_is_cancelled(cancellable)) {
-    completion(std::nullopt, {});
+    Complete(completion, std::nullopt, {});
     return;
   }
   if (!available()) {
-    completion(std::nullopt, "file dialogs require an initialized GTK display");
+    Complete(completion, std::nullopt, "file dialogs require an initialized GTK display");
     return;
   }
 
@@ -221,13 +232,13 @@ void FileDialogs::SaveFile(
           bool cancelled = Cancelled(error);
           std::string message = cancelled ? std::string() : ErrorMessage(error);
           if (cancelled) g_error_free(error);
-          state->completion(std::nullopt, std::move(message));
+          Complete(state->completion, std::nullopt, std::move(message));
           return;
         }
         std::string path_error;
         auto path = file ? LocalPath(file, path_error) : std::nullopt;
         if (file) g_object_unref(file);
-        state->completion(std::move(path), std::move(path_error));
+        Complete(state->completion, std::move(path), std::move(path_error));
       },
       state);
   g_object_unref(dialog);
