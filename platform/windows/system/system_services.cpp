@@ -118,8 +118,9 @@ class DialogCancellationMonitor final {
                                 HWND_MESSAGE, nullptr, wc.hInstance, this);
     if (!window_) ThrowLastError("CreateWindowExW");
     if (!::SetTimer(window_, 1, 50, nullptr)) {
+      auto const error = ::GetLastError();
       ::DestroyWindow(window_);
-      ThrowLastError("SetTimer");
+      throw std::system_error(static_cast<int>(error), std::system_category(), "SetTimer");
     }
   }
 
@@ -159,15 +160,16 @@ class DialogCancellationMonitor final {
 };
 
 bool ShowDialog(IFileDialog* dialog, HWND owner,
-                FileDialogCancellation const& cancellation) {
-  if (cancellation.IsCancelled()) return false;
-  DialogCancellationMonitor monitor(dialog, cancellation);
-  if (cancellation.IsCancelled()) return false;
+                FileDialogCancellation const* cancellation) {
+  if (cancellation && cancellation->IsCancelled()) return false;
+  std::optional<DialogCancellationMonitor> monitor;
+  if (cancellation) monitor.emplace(dialog, *cancellation);
+  if (cancellation && cancellation->IsCancelled()) return false;
 
   HRESULT result = dialog->Show(owner);
   if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;
   winrt::check_hresult(result);
-  return !cancellation.IsCancelled();
+  return !cancellation || !cancellation->IsCancelled();
 }
 
 }  // namespace
@@ -926,15 +928,21 @@ void Clipboard::SetChangeHandler(ChangeHandler handler) {
 std::optional<std::vector<std::wstring>> FileDialogs::OpenFiles(
     HWND owner, std::wstring const& title, bool allow_multiple,
     bool select_folders, std::vector<FileDialogFilter> const& filters) {
-  FileDialogCancellation cancellation;
-  return OpenFiles(owner, title, allow_multiple, select_folders, filters, cancellation);
+  return OpenFilesImpl(owner, title, allow_multiple, select_folders, filters, nullptr);
 }
 
 std::optional<std::vector<std::wstring>> FileDialogs::OpenFiles(
     HWND owner, std::wstring const& title, bool allow_multiple,
     bool select_folders, std::vector<FileDialogFilter> const& filters,
     FileDialogCancellation const& cancellation) {
-  if (cancellation.IsCancelled()) return std::nullopt;
+  return OpenFilesImpl(owner, title, allow_multiple, select_folders, filters, &cancellation);
+}
+
+std::optional<std::vector<std::wstring>> FileDialogs::OpenFilesImpl(
+    HWND owner, std::wstring const& title, bool allow_multiple,
+    bool select_folders, std::vector<FileDialogFilter> const& filters,
+    FileDialogCancellation const* cancellation) {
+  if (cancellation && cancellation->IsCancelled()) return std::nullopt;
   auto dialog = MakeFileDialog<IFileOpenDialog>(CLSID_FileOpenDialog);
   FILEOPENDIALOGOPTIONS options{};
   winrt::check_hresult(dialog->GetOptions(&options));
@@ -973,8 +981,7 @@ std::optional<std::wstring> FileDialogs::SaveFile(
     HWND owner, std::wstring const& title,
     std::wstring const& suggested_name,
     std::vector<FileDialogFilter> const& filters) {
-  FileDialogCancellation cancellation;
-  return SaveFile(owner, title, suggested_name, filters, cancellation);
+  return SaveFileImpl(owner, title, suggested_name, filters, nullptr);
 }
 
 std::optional<std::wstring> FileDialogs::SaveFile(
@@ -982,7 +989,14 @@ std::optional<std::wstring> FileDialogs::SaveFile(
     std::wstring const& suggested_name,
     std::vector<FileDialogFilter> const& filters,
     FileDialogCancellation const& cancellation) {
-  if (cancellation.IsCancelled()) return std::nullopt;
+  return SaveFileImpl(owner, title, suggested_name, filters, &cancellation);
+}
+
+std::optional<std::wstring> FileDialogs::SaveFileImpl(
+    HWND owner, std::wstring const& title, std::wstring const& suggested_name,
+    std::vector<FileDialogFilter> const& filters,
+    FileDialogCancellation const* cancellation) {
+  if (cancellation && cancellation->IsCancelled()) return std::nullopt;
   auto dialog = MakeFileDialog<IFileSaveDialog>(CLSID_FileSaveDialog);
   FILEOPENDIALOGOPTIONS options{};
   winrt::check_hresult(dialog->GetOptions(&options));
