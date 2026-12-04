@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -92,6 +93,9 @@ Bytes EncodeBatch(std::vector<Sample> const& samples, std::uint64_t first_index)
 SeriesModel::SeriesModel(std::size_t capacity) : capacity_(capacity ? capacity : 1) {}
 
 SeriesModel::ApplyResult SeriesModel::ApplyBatch(Batch const& batch) {
+  if (batch.samples.size() > std::numeric_limits<std::uint64_t>::max() - batch.first_index) {
+    throw std::runtime_error("rivet::chart batch index overflow");
+  }
   if (batch.first_index + batch.samples.size() <= watermark_) {
     return ApplyResult::stale;
   }
@@ -100,6 +104,13 @@ SeriesModel::ApplyResult SeriesModel::ApplyBatch(Batch const& batch) {
   }
   // Partial overlap: skip the prefix the model already holds.
   std::size_t skip = static_cast<std::size_t>(watermark_ - batch.first_index);
+  // Validate the new suffix before mutating the visible window.
+  for (std::size_t i = skip; i < batch.samples.size(); ++i) {
+    if (i == skip ? (!samples_.empty() && batch.samples[i].ts_ns <= samples_.back().ts_ns)
+                  : (batch.samples[i].ts_ns <= batch.samples[i - 1].ts_ns)) {
+      throw std::runtime_error("rivet::chart sample timestamps must be strictly increasing");
+    }
+  }
   for (std::size_t i = skip; i < batch.samples.size(); ++i) {
     AppendLocal(batch.samples[i]);
   }
@@ -144,7 +155,11 @@ std::size_t SeriesModel::WindowStartNs(std::int64_t span_ns) const {
   if (samples_.empty() || span_ns < 0) {
     return 0;
   }
-  std::int64_t const cutoff = newest_ts() - span_ns;
+  auto const minimum = std::numeric_limits<std::int64_t>::min();
+  return LowerBoundNs(newest_ts() < minimum + span_ns ? minimum : newest_ts() - span_ns);
+}
+
+std::size_t SeriesModel::LowerBoundNs(std::int64_t cutoff) const {
   auto it = std::lower_bound(samples_.begin(), samples_.end(), cutoff,
                              [](Sample const& s, std::int64_t c) { return s.ts_ns < c; });
   return static_cast<std::size_t>(it - samples_.begin());

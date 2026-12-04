@@ -239,3 +239,51 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
         #expect(String(describing: error) == "request cancelled")
     }
 }
+
+private final class StopOnDispatch: @unchecked Sendable {
+    // Assigned before the first call; never modified during dispatch.
+    weak var client: RivetClient?
+
+    func receive(_ record: RivetDiagnosticRecord) {
+        if record.event == "rpc-dispatch" && record.status == "begin" {
+            client?.stop()
+        }
+    }
+}
+
+@Test func shutdownCannotBeFollowedByRegisteredRequest() async throws {
+    let backendToClient = Pipe()
+    let clientToBackend = Pipe()
+    let hook = StopOnDispatch()
+    let client = RivetClient(
+        input: backendToClient.fileHandleForReading,
+        output: clientToBackend.fileHandleForWriting,
+        diagnosticSink: { hook.receive($0) }
+    )
+    hook.client = client
+    defer {
+        client.stop()
+        try? backendToClient.fileHandleForWriting.close()
+        try? clientToBackend.fileHandleForWriting.close()
+        try? clientToBackend.fileHandleForReading.close()
+    }
+    try writeFrame(RivetFrame(type: .hello, id: 0, payload: try encodeRivetValue(
+        .list([.string("rivet"), .int64(Int64(rivetProtocolVersion))])
+    )), to: backendToClient.fileHandleForWriting)
+    try client.start()
+
+    // The diagnostic hook stops the client after registration but before
+    // Request serialization, giving a deterministic shutdown race.
+    do {
+        _ = try await client.call("must-not-be-sent")
+        Issue.record("stopped request unexpectedly succeeded")
+    } catch ClientError.stopped {
+        // Expected.
+    } catch {
+        Issue.record("unexpected error: \(error)")
+    }
+    try clientToBackend.fileHandleForWriting.close()
+    let wire = clientToBackend.fileHandleForReading.readDataToEndOfFile()
+    let shutdown = try encodeRivetFrame(RivetFrame(type: .shutdown, id: 0))
+    #expect(wire == shutdown)
+}

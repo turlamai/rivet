@@ -72,6 +72,26 @@ int main() {
       [](Result) { throw std::runtime_error("application callback"); });
   registry.resolve(throwing_id, "isolated");
 
+  // Missing transport errors must still produce a valid terminal failure.
+  auto missing_error = registry.insert_future();
+  registry.fail(missing_error.id, nullptr);
+  try {
+    (void)missing_error.result.get();
+    assert(false && "missing error unexpectedly produced a value");
+  } catch (std::runtime_error const& error) {
+    assert(std::string(error.what()) == "Rivet request failed without an exception");
+  }
+  int missing_callbacks = 0;
+  auto const missing_id = registry.insert_completion([&](Result result) {
+    assert(!result.value);
+    assert(result.error);
+    assert(error_message(result.error) == "Rivet request failed without an exception");
+    ++missing_callbacks;
+  });
+  registry.fail(missing_id, nullptr);
+  registry.resolve(missing_id, "late");
+  assert(missing_callbacks == 1);
+
   auto cancelled = registry.insert_future();
   bool cancel_sent = false;
   assert(!registry.request_cancel(cancelled.id,
@@ -100,5 +120,20 @@ int main() {
     assert(false && "drained future unexpectedly produced a value");
   } catch (std::runtime_error const& error) {
     assert(std::string(error.what()) == "stopped");
+  }
+  auto missing_shutdown = registry.insert_future();
+  (void)registry.insert_completion([&](Result result) {
+    assert(!result.value);
+    assert(result.error);
+    ++missing_callbacks;
+  });
+  registry.reject_all(nullptr);
+  assert(registry.size() == 0);
+  assert(missing_callbacks == 2);
+  try {
+    (void)missing_shutdown.result.get();
+    assert(false && "shutdown unexpectedly produced a value");
+  } catch (std::runtime_error const& error) {
+    assert(std::string(error.what()) == "Rivet request failed without an exception");
   }
 }

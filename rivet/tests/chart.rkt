@@ -141,3 +141,62 @@
                         (list (cons 0 0) (cons 100 5) (cons 200 5) (cons 10000 6)))
   (check-equal? (chart-series-window series 500) '((10000 . 6)))
   (check-equal? (chart-series-window series 10000) '((0 . 0) (100 . 5) (200 . 5) (10000 . 6))))
+
+(test-case "rejected append leaves a full ring and counters unchanged"
+  (define series (make-chart-series "atomic" #:capacity 2))
+  (chart-series-append! series '((1 . 10) (2 . 20)))
+  (check-exn exn:fail:contract?
+             (lambda ()
+               (chart-series-append! series '((3 . 30) (3 . 40)))))
+  (check-equal? (chart-series-window series) '((1 . 10) (2 . 20)))
+  (check-equal? (chart-series-appended series) 2)
+  (check-equal? (chart-series-dropped series) 0)
+  (chart-series-append! series '((3 . 30)))
+  (define-values (samples first) (drain-values series))
+  (check-equal? samples '((2 . 20) (3 . 30)))
+  (check-equal? first 1)
+  (check-equal? (chart-series-dropped series) 1))
+
+(test-case "rejected append on a partially filled ring is atomic"
+  (define series (make-chart-series "atomic" #:capacity 4))
+  (chart-series-append! series '((1 . 10)))
+  (check-exn exn:fail:contract?
+             (lambda ()
+               (chart-series-append! series '((2 . 20) (4 . 40) (3 . 30)))))
+  (check-equal? (chart-series-window series) '((1 . 10)))
+  (check-equal? (chart-series-appended series) 1)
+  (define-values (samples first) (drain-values series))
+  (check-equal? samples '((1 . 10)))
+  (check-equal? first 0))
+
+(test-case "out-of-range samples cannot poison a live ring"
+  (define series (make-chart-series "wire-bounds" #:capacity 2))
+  (chart-series-append! series '((1 . 10) (2 . 20)))
+  (for ([sample (in-list (list (cons (expt 2 63) 0)
+                               (cons 4 (expt 2 63))
+                               (cons 4 (sub1 (- (expt 2 63))))))])
+    (check-exn exn:fail:contract?
+               (lambda () (chart-series-append! series (list '(3 . 30) sample))))
+    (check-equal? (chart-series-window series) '((1 . 10) (2 . 20)))
+    (check-equal? (chart-series-appended series) 2)
+    (check-equal? (chart-series-dropped series) 0))
+  (define-values (samples first) (drain-values series))
+  (check-equal? samples '((1 . 10) (2 . 20)))
+  (check-equal? first 0))
+
+(test-case "wire boundaries roundtrip without signed index truncation"
+  (define hi (sub1 (expt 2 63)))
+  (define lo (- (expt 2 63)))
+  (define idx (expt 2 63))
+  (define samples (list (cons 0 lo) (cons hi hi)))
+  (define-values (decoded first) (chart-batch-decode (chart-batch-encode samples idx)))
+  (check-equal? decoded samples)
+  (check-equal? first idx)
+  (define max-index (sub1 (expt 2 64)))
+  (check-equal? (chart-batch-first-index (chart-batch-encode '() max-index)) max-index)
+  (check-exn exn:fail:contract?
+             (lambda () (chart-batch-encode '((1 . 1)) max-index)))
+  (check-exn exn:fail:contract?
+             (lambda () (chart-batch-encode '() (add1 max-index))))
+  (check-exn exn:fail:contract?
+             (lambda () (chart-batch-encode (list (cons 0 (add1 hi)))))))
