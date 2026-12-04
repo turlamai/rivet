@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
     config.entry_symbol = "start";
     config.max_pending_requests = 32;
     // Exercise the actual deadline worker in the existing roundtrip run.
-    config.response_timeout = std::chrono::seconds(5);
+    config.response_timeout = std::chrono::seconds(1);
 
     std::mutex diagnostics_mutex;
     std::vector<rivet::DiagnosticRecord> diagnostics;
