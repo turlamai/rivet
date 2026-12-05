@@ -8,13 +8,41 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
 
 namespace rivet::system {
 namespace {
 
-using detail::write_all;
+using Clock = std::chrono::steady_clock;
+constexpr auto kActivationTimeout = std::chrono::seconds(2);
+
+// Bound the entire frame, not each individual read. A peer sending one
+// byte at a time must not hold the watcher or block shutdown indefinitely.
+bool wait_ready(int fd, short events, int wake_fd, Clock::time_point deadline) {
+  for (;;) {
+    auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+    if (remaining.count() <= 0) return false;
+    pollfd watched[2]{{fd, events, 0}, {wake_fd, POLLIN, 0}};
+    int ready = ::poll(watched, wake_fd >= 0 ? 2 : 1, static_cast<int>(remaining.count()));
+    if (ready < 0 && errno == EINTR) continue;
+    return ready > 0 && watched[1].revents == 0 &&
+           (watched[0].revents & events) != 0;
+  }
+}
+
+void send_all(int fd, void const* data, std::size_t size, Clock::time_point deadline) {
+  auto bytes = static_cast<char const*>(data);
+  while (size) {
+    if (!wait_ready(fd, POLLOUT, -1, deadline)) throw std::runtime_error("activation write timeout");
+    auto n = ::send(fd, bytes, size, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+    if (n <= 0) throw std::runtime_error("activation write failed");
+    bytes += n;
+    size -= static_cast<std::size_t>(n);
+  }
+}
 
 std::uint64_t fnv1a(std::string const& value) {
   std::uint64_t hash = 1469598103934665603ull;
@@ -26,21 +54,24 @@ std::uint64_t fnv1a(std::string const& value) {
 }
 
 
-void write_size(int fd, std::uint32_t value) {
-  write_all(fd, &value, sizeof(value));
+void write_size(int fd, std::uint32_t value, Clock::time_point deadline) {
+  send_all(fd, &value, sizeof(value), deadline);
 }
 
 
-std::vector<std::string> read_arguments(int fd) {
-  auto read_exact = [fd](void* data, std::size_t size) {
+std::vector<std::string> read_arguments(int fd, int wake_fd) {
+  auto deadline = Clock::now() + kActivationTimeout;
+  auto read_exact = [fd, wake_fd, deadline](void* data, std::size_t size) {
     char* bytes = static_cast<char*>(data);
     std::size_t remaining = size;
     while (remaining > 0) {
-      ssize_t received = ::read(fd, bytes, remaining);
+      if (!wait_ready(fd, POLLIN, wake_fd, deadline))
+        throw std::runtime_error("activation read cancelled or timed out");
+      ssize_t received = ::recv(fd, bytes, remaining, MSG_DONTWAIT);
       if (received == 0)
         throw std::runtime_error("activation stream closed before completion");
       if (received < 0) {
-        if (errno == EINTR) continue;
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
         throw std::runtime_error(std::string("single-instance read failed: ") +
                                  std::strerror(errno));
       }
@@ -120,16 +151,17 @@ SingleInstanceLease::SingleInstanceLease(std::string const& application_id)
 }
 
 SingleInstanceLease::~SingleInstanceLease() {
+  watching_.store(false);
   bool was_watching = watcher_.joinable();
   if (was_watching && wakeup_fd_ >= 0) {
     ssize_t unused = ::write(wakeup_fd_, "x", 1);
     (void)unused;
   }
+  if (was_watching) watcher_.join();
   if (socket_fd_ >= 0) {
     ::close(socket_fd_);
     socket_fd_ = -1;
   }
-  if (was_watching) watcher_.join();
   if (wakeup_fd_ >= 0) {
     ::close(wakeup_fd_);
     wakeup_fd_ = -1;
@@ -140,7 +172,9 @@ bool SingleInstanceLease::forward_arguments(
     std::vector<std::string> const& arguments) const {
   if (primary_)
     throw std::runtime_error("the primary instance cannot forward arguments");
-  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (arguments.size() > 64) return false;
+  for (auto const& argument : arguments) if (argument.size() > 4096) return false;
+  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
   if (fd < 0) return false;
 
   std::string name = abstract_lease_name(application_id_);
@@ -157,17 +191,16 @@ bool SingleInstanceLease::forward_arguments(
   }
 
   try {
-    write_size(fd, static_cast<std::uint32_t>(arguments.size()));
+    auto deadline = Clock::now() + kActivationTimeout;
+    write_size(fd, static_cast<std::uint32_t>(arguments.size()), deadline);
     for (std::string const& argument : arguments) {
-      write_size(fd, static_cast<std::uint32_t>(argument.size()));
-      if (!argument.empty()) write_all(fd, argument.data(), argument.size());
+      write_size(fd, static_cast<std::uint32_t>(argument.size()), deadline);
+      if (!argument.empty()) send_all(fd, argument.data(), argument.size(), deadline);
     }
     // Wait for the primary's acknowledgement so a secondary only exits when
     // the activation actually landed.
-    pollfd watched{fd, POLLIN, 0};
-    int ready = ::poll(&watched, 1, 2000);
     unsigned char acknowledgement = 0;
-    if (ready == 1) {
+    if (wait_ready(fd, POLLIN, -1, deadline)) {
       ssize_t received = ::read(fd, &acknowledgement, 1);
       if (received == 1 && acknowledgement == 0x01) {
         ::close(fd);
@@ -211,7 +244,7 @@ void SingleInstanceLease::set_activation_handler(ActivationHandler handler) {
       }
       if (watched[1].revents != 0) break;  // Wakeup: the lease is shutting down.
       if (watched[0].revents == 0) continue;
-      int connection = ::accept(listening_fd, nullptr, nullptr);
+      int connection = ::accept4(listening_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
       if (connection < 0) {
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
         break;
@@ -229,9 +262,9 @@ void SingleInstanceLease::set_activation_handler(ActivationHandler handler) {
         continue;
       }
       try {
-        auto arguments = read_arguments(connection);
+        auto arguments = read_arguments(connection, wake_fd);
         unsigned char acknowledgement = 0x01;
-        ssize_t unused = ::write(connection, &acknowledgement, 1);
+        ssize_t unused = ::send(connection, &acknowledgement, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
         (void)unused;
         handler(std::move(arguments));
       } catch (...) {
