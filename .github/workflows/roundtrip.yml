@@ -54,6 +54,7 @@ jobs:
           ctest --test-dir "$native_build" -C Release --output-on-failure
           dbus-run-session -- "$native_build/RivetGlobalShortcutsTest"
           timeout 15s dbus-run-session -- "$native_build/RivetGlobalShortcutsTest" --pending-cancel
+          timeout 15s dbus-run-session -- "$native_build/RivetGlobalShortcutsTest" --owner-loss
           cp "$native_build/RivetIntegration" "$stage/RivetIntegration"
           chmod +x "$stage/RivetIntegration"
 
