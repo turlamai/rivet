@@ -103,6 +103,8 @@ struct GlobalShortcuts::Impl final
   std::unordered_set<std::string> bound_ids;
   bool closing = false;
   std::string session_handle;
+  std::string create_request;
+  std::string bind_request;
   std::vector<GlobalShortcutSpec> shortcuts;
   std::string parent_window;
   BindHandler completion;
@@ -126,6 +128,16 @@ struct GlobalShortcuts::Impl final
     }
   }
 
+  void close_request(std::string& path) {
+    if (bus && !path.empty()) {
+      g_dbus_connection_call(bus, kPortalName, path.c_str(),
+                             kRequestInterface, "Close", nullptr, nullptr,
+                             G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr,
+                             nullptr);
+      path.clear();
+    }
+  }
+
   void close() {
     if (closing) return;
     closing = true;
@@ -133,6 +145,8 @@ struct GlobalShortcuts::Impl final
     unsubscribe(create_subscription);
     unsubscribe(bind_subscription);
     unsubscribe(activation_subscription);
+    close_request(create_request);
+    close_request(bind_request);
     if (bus && !session_handle.empty()) {
       g_dbus_connection_call(bus, kPortalName, session_handle.c_str(),
                              kSessionInterface, "Close", nullptr, nullptr,
@@ -151,7 +165,12 @@ struct GlobalShortcuts::Impl final
     BindHandler callback = std::move(completion);
     bound = result.status == GlobalShortcutBindStatus::bound;
     if (!bound) {
+      bound_ids.clear();
+      unsubscribe(create_subscription);
+      unsubscribe(bind_subscription);
       unsubscribe(activation_subscription);
+      close_request(create_request);
+      close_request(bind_request);
       if (bus && !session_handle.empty()) {
         g_dbus_connection_call(bus, kPortalName, session_handle.c_str(),
                                kSessionInterface, "Close", nullptr, nullptr,
@@ -243,7 +262,8 @@ struct GlobalShortcuts::Impl final
   void start_create_session() {
     std::string const handle_token = next_token();
     std::string const session_token = next_token();
-    std::string const path = request_path(bus, handle_token);
+    create_request = request_path(bus, handle_token);
+    std::string const& path = create_request;
     create_subscription = g_dbus_connection_signal_subscribe(
         bus, kPortalName, kRequestInterface, "Response", path.c_str(), nullptr,
         G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE, &Impl::session_created, this,
@@ -269,6 +289,7 @@ struct GlobalShortcuts::Impl final
     auto impl = static_cast<Impl*>(data)->shared_from_this();
     if (impl->closing) return;
     impl->create_finished = true;
+    impl->create_request.clear();
     impl->unsubscribe(impl->create_subscription);
 
     guint32 response = 2;
@@ -300,7 +321,8 @@ struct GlobalShortcuts::Impl final
 
   void start_bind_shortcuts() {
     std::string const handle_token = next_token();
-    std::string const path = request_path(bus, handle_token);
+    bind_request = request_path(bus, handle_token);
+    std::string const& path = bind_request;
     bind_subscription = g_dbus_connection_signal_subscribe(
         bus, kPortalName, kRequestInterface, "Response", path.c_str(), nullptr,
         G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE, &Impl::shortcuts_bound, this,
@@ -344,6 +366,7 @@ struct GlobalShortcuts::Impl final
     auto impl = static_cast<Impl*>(data)->shared_from_this();
     if (impl->closing) return;
     impl->bind_finished = true;
+    impl->bind_request.clear();
     impl->unsubscribe(impl->bind_subscription);
 
     guint32 response = 2;
