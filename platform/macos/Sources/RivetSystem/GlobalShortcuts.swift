@@ -221,7 +221,12 @@ public final class RivetGlobalShortcuts: @unchecked Sendable {
         return nil
     }
 
-    fileprivate func handleHotKeyEvent(_ event: EventRef?) -> OSStatus {
+    // Internal diagnostic view for tests; never exposes native handles.
+    func registeredEventID(shortcutID: String) -> UInt32? {
+        hotKeys.first(where: { $0.value.id == shortcutID })?.key
+    }
+
+    func handleHotKeyEvent(_ event: EventRef?) -> OSStatus {
         guard let event else { return OSStatus(eventNotHandledErr) }
         var hotKeyID = EventHotKeyID()
         var actualSize = 0
