@@ -104,7 +104,14 @@ foreach(test_target IN ITEMS RivetThemeTest RivetUpdateHandoffTest RivetLayoutTe
   target_compile_options(${test_target} PRIVATE -UNDEBUG)
 endforeach()
 
+add_executable(RivetFileDialogsTest file_dialogs_test.cpp)
+target_compile_features(RivetFileDialogsTest PRIVATE cxx_std_17)
+target_compile_options(RivetFileDialogsTest PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(RivetFileDialogsTest PRIVATE rivet::platform)
+
 enable_testing()
+add_test(NAME RivetFileDialogsTest COMMAND RivetFileDialogsTest)
+set_tests_properties(RivetFileDialogsTest PROPERTIES TIMEOUT 15)
 add_test(NAME RivetThemeTest COMMAND RivetThemeTest)
 add_test(NAME RivetUpdateHandoffTest COMMAND RivetUpdateHandoffTest)
 add_test(NAME RivetLayoutTest COMMAND RivetLayoutTest)

@@ -17,6 +17,7 @@
 #include <vector>
 
 typedef struct _GtkWindow GtkWindow;
+typedef struct _GCancellable GCancellable;
 
 namespace rivet::system {
 
@@ -214,9 +215,19 @@ class FileDialogs final {
       GtkWindow* parent, std::string title, bool allow_multiple,
       bool select_folders, std::vector<FileDialogFilter> filters,
       OpenHandler completion);
+  // Optional caller-owned cancellation token. GTK retains it for the pending
+  // operation; cancellation completes with no result and no error.
+  static void OpenFiles(
+      GtkWindow* parent, std::string title, bool allow_multiple,
+      bool select_folders, std::vector<FileDialogFilter> filters,
+      OpenHandler completion, GCancellable* cancellable);
   static void SaveFile(
       GtkWindow* parent, std::string title, std::string suggested_name,
       std::vector<FileDialogFilter> filters, SaveHandler completion);
+  static void SaveFile(
+      GtkWindow* parent, std::string title, std::string suggested_name,
+      std::vector<FileDialogFilter> filters, SaveHandler completion,
+      GCancellable* cancellable);
 };
 
 // One StatusNotifierItem menu entry: a labelled, optionally disabled item
