@@ -226,7 +226,7 @@ public final class RivetGlobalShortcuts: @unchecked Sendable {
         hotKeys.first(where: { $0.value.id == shortcutID })?.key
     }
 
-    func handleHotKeyEvent(_ event: EventRef?) -> OSStatus {
+    fileprivate func handleHotKeyEvent(_ event: EventRef?) -> OSStatus {
         guard let event else { return OSStatus(eventNotHandledErr) }
         var hotKeyID = EventHotKeyID()
         var actualSize = 0
