@@ -34,7 +34,7 @@ add_executable(RivetFileDialogsTest
 )
 target_compile_features(RivetFileDialogsTest PRIVATE cxx_std_20)
 target_include_directories(RivetFileDialogsTest PRIVATE ../system)
-target_link_libraries(RivetFileDialogsTest PRIVATE advapi32 comctl32 ole32 shell32 user32 uuid)
+target_link_libraries(RivetFileDialogsTest PRIVATE advapi32 comctl32 ole32 shell32 user32 uuid windowsapp)
 enable_testing()
 add_test(NAME RivetFileDialogsTest COMMAND RivetFileDialogsTest)
 set_tests_properties(RivetFileDialogsTest PROPERTIES TIMEOUT 15)
