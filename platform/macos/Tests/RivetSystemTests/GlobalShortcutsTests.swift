@@ -51,6 +51,23 @@ struct RivetGlobalShortcutsTests {
         #expect(RivetGlobalShortcuts.parse("cmd+home+l") == nil)
     }
 
+    @Test func controllerIdentitiesDoNotOverlapOrReuse() throws {
+        let first = RivetGlobalShortcuts()
+        let second = RivetGlobalShortcuts()
+        try #require(first.register(shortcutID: "same", trigger: "ctrl+alt+shift+f19"))
+        try #require(second.register(shortcutID: "same", trigger: "ctrl+alt+shift+f20"))
+        let firstID = try #require(first.registeredEventID(shortcutID: "same"))
+        let secondID = try #require(second.registeredEventID(shortcutID: "same"))
+        #expect(firstID != secondID)
+        try #require(first.unregister(shortcutID: "same"))
+        try #require(first.register(shortcutID: "same", trigger: "ctrl+alt+shift+f19"))
+        let replacementID = try #require(first.registeredEventID(shortcutID: "same"))
+        #expect(replacementID != firstID)
+        #expect(replacementID != secondID)
+        #expect(first.unregister(shortcutID: "same"))
+        #expect(second.unregister(shortcutID: "same"))
+    }
+
     @Test func registrationLifecycleRoundTrips() {
         // Beyond every shipped Apple keyboard; registering it cannot shadow
         // a real user shortcut during the test.
