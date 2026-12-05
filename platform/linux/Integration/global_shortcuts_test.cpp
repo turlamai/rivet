@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include <future>
+#include <memory>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -188,21 +189,34 @@ class MockGlobalShortcutsPortal final {
       emit_response(connection, sender, request_path,
                     g_variant_builder_end(&results));
 
-      GVariantBuilder activation_options;
-      g_variant_builder_init(&activation_options, G_VARIANT_TYPE_VARDICT);
-      g_variant_builder_add(&activation_options, "{sv}", "activation_token",
-                            g_variant_new_string("rivet-test-token"));
-      GError* error = nullptr;
+      auto emit_activation = [&](char const* session_path, char const* shortcut) {
+        GVariantBuilder activation_options;
+        g_variant_builder_init(&activation_options, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&activation_options, "{sv}", "activation_token",
+                              g_variant_new_string("rivet-test-token"));
+        GError* error = nullptr;
+        g_dbus_connection_emit_signal(
+            connection, sender, kPortalPath, kShortcutInterface, "Activated",
+            g_variant_new("(ost@a{sv})", session_path, shortcut,
+                          static_cast<guint64>(42),
+                          g_variant_builder_end(&activation_options)),
+            &error);
+        if (error) {
+          std::cerr << "mock activation failed: " << error->message << "\n";
+          g_error_free(error);
+        }
+      };
+      emit_activation(kSessionPath, "unknown-shortcut");
+      emit_activation("/org/freedesktop/portal/desktop/session/foreign", id.c_str());
+      emit_activation(kSessionPath, id.c_str());
+      emit_activation(kSessionPath, id.c_str());
+      GVariantBuilder closed_options;
+      g_variant_builder_init(&closed_options, G_VARIANT_TYPE_VARDICT);
       g_dbus_connection_emit_signal(
-          connection, sender, kPortalPath, kShortcutInterface, "Activated",
-          g_variant_new("(ost@a{sv})", kSessionPath, id.c_str(),
-                        static_cast<guint64>(42),
-                        g_variant_builder_end(&activation_options)),
-          &error);
-      if (error) {
-        std::cerr << "mock activation failed: " << error->message << "\n";
-        g_error_free(error);
-      }
+          connection, sender, kSessionPath, "org.freedesktop.portal.Session",
+          "Closed", g_variant_new("(@a{sv})", g_variant_builder_end(&closed_options)),
+          nullptr);
+      emit_activation(kSessionPath, id.c_str());
       return;
     }
 
@@ -354,7 +368,8 @@ int main() {
             "mock GlobalShortcuts portal version was not preserved");
 
     bool bound = false;
-    bool activated = false;
+    int activations = 0;
+    bool replacement_called = false;
     bool timed_out = false;
     std::string callback_error;
     GMainLoop* loop = g_main_loop_new(nullptr, FALSE);
@@ -362,8 +377,8 @@ int main() {
     guint const timeout = g_timeout_add_seconds(5, &timeout_loop,
                                                 &timeout_state);
     {
-      rivet::system::GlobalShortcuts shortcuts;
-      shortcuts.set_activation_handler(
+      auto shortcuts = std::make_unique<rivet::system::GlobalShortcuts>();
+      shortcuts->set_activation_handler(
           [&](std::string const& id, std::uint64_t timestamp,
               std::string const& token) {
             if (id != "toggle") {
@@ -373,10 +388,20 @@ int main() {
             } else if (token != "rivet-test-token") {
               callback_error = "activation token was not preserved";
             }
-            activated = true;
-            if (bound || !callback_error.empty()) g_main_loop_quit(loop);
+            ++activations;
+            shortcuts->set_activation_handler(
+                [&](std::string const& next_id, std::uint64_t, std::string const&) {
+                  if (next_id != "toggle") callback_error = "wrong replacement id";
+                  if (replacement_called) callback_error = "activation after session closed";
+                  replacement_called = true;
+                  ++activations;
+                  // The initial callback has replaced itself; the next event
+                  // must reach the replacement. Keep pumping for Closed and
+                  // a subsequent activation, which must be ignored.
+                });
+            throw std::runtime_error("intentional activation exception");
           });
-      shortcuts.bind(
+      shortcuts->bind(
           {{"toggle", "Show or hide the window", "ALT+space"}}, {},
           [&](rivet::system::GlobalShortcutBindResult result) {
             if (result.status !=
@@ -392,16 +417,22 @@ int main() {
                   "portal trigger description was not preserved";
             }
             bound = true;
-            if (activated || !callback_error.empty()) g_main_loop_quit(loop);
+            if (!callback_error.empty()) g_main_loop_quit(loop);
           });
+      guint const settle = g_timeout_add(1000, [](gpointer data) -> gboolean {
+        g_main_loop_quit(static_cast<GMainLoop*>(data));
+        return G_SOURCE_REMOVE;
+      }, loop);
       g_main_loop_run(loop);
+      // If an early failure quit the loop, remove the still-pending timer.
+      if (g_main_context_find_source_by_id(nullptr, settle)) g_source_remove(settle);
     }
     if (!timed_out) g_source_remove(timeout);
     g_main_loop_unref(loop);
     require(!timed_out, "timed out waiting for portal callbacks");
     require(callback_error.empty(), callback_error.c_str());
-    require(bound && activated,
-            "portal binding and activation did not both complete");
+    require(bound && replacement_called && activations == 2,
+            "expected two valid activations before session closure");
     std::cout << "Rivet GlobalShortcuts portal checks passed\n";
     return 0;
   } catch (std::exception const& error) {
