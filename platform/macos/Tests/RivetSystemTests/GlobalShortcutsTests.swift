@@ -68,6 +68,66 @@ struct RivetGlobalShortcutsTests {
         #expect(second.unregister(shortcutID: "same"))
     }
 
+    private final class ActivationLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String] = []
+        func append(_ id: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            entries.append(id)
+        }
+        func snapshot() -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return entries
+        }
+    }
+
+    // Construct an actual Carbon event and deliver it through the installed
+    // application event handlers, without synthesizing a physical keystroke.
+    private func dispatchHotKey(_ id: UInt32) throws -> OSStatus {
+        var event: EventRef?
+        let status = CreateEvent(nil, OSType(kEventClassKeyboard),
+                                 UInt32(kEventHotKeyPressed),
+                                 GetCurrentEventTime(), 0, &event)
+        try #require(status == noErr)
+        let created = try #require(event)
+        defer { ReleaseEvent(created) }
+        var identifier = EventHotKeyID(signature: 0x52565453, id: id)
+        let parameterStatus = SetEventParameter(
+            created, EventParamName(kEventParamDirectObject),
+            EventParamType(typeEventHotKeyID),
+            MemoryLayout<EventHotKeyID>.size, &identifier)
+        try #require(parameterStatus == noErr)
+        return SendEventToEventTarget(created, GetApplicationEventTarget())
+    }
+
+    @Test func routesCarbonEventsToOwningController() throws {
+        let first = RivetGlobalShortcuts()
+        let second = RivetGlobalShortcuts()
+        let firstLog = ActivationLog()
+        let secondLog = ActivationLog()
+        first.setActivationHandler { id, _, _ in firstLog.append(id) }
+        second.setActivationHandler { id, _, _ in secondLog.append(id) }
+        try #require(first.register(shortcutID: "first", trigger: "ctrl+alt+shift+f19"))
+        try #require(second.register(shortcutID: "second", trigger: "ctrl+alt+shift+f20"))
+        let firstID = try #require(first.registeredEventID(shortcutID: "first"))
+        let secondID = try #require(second.registeredEventID(shortcutID: "second"))
+        #expect(try dispatchHotKey(firstID) == noErr)
+        #expect(try dispatchHotKey(secondID) == noErr)
+        #expect(firstLog.snapshot() == ["first"])
+        #expect(secondLog.snapshot() == ["second"])
+        try #require(first.unregister(shortcutID: "first"))
+        try #require(first.register(shortcutID: "replacement", trigger: "ctrl+alt+shift+f19"))
+        let replacement = try #require(first.registeredEventID(shortcutID: "replacement"))
+        _ = try dispatchHotKey(firstID)
+        #expect(firstLog.snapshot() == ["first"])
+        #expect(secondLog.snapshot() == ["second"])
+        #expect(try dispatchHotKey(replacement) == noErr)
+        #expect(firstLog.snapshot() == ["first", "replacement"])
+        #expect(secondLog.snapshot() == ["second"])
+    }
+
     @Test func registrationLifecycleRoundTrips() {
         // Beyond every shipped Apple keyboard; registering it cannot shadow
         // a real user shortcut during the test.
