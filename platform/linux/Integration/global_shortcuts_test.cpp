@@ -62,7 +62,10 @@ class MockGlobalShortcutsPortal final {
     }
   }
 
-  ~MockGlobalShortcutsPortal() {
+  ~MockGlobalShortcutsPortal() { stop(); }
+
+  void stop() {
+    if (!thread_.joinable()) return;
     g_main_context_invoke(
         context_,
         [](gpointer data) -> gboolean {
@@ -366,7 +369,12 @@ class MockGlobalShortcutsPortal final {
     }
     if (portal_info) g_dbus_node_info_unref(portal_info);
     if (session_info) g_dbus_node_info_unref(session_info);
-    if (connection) g_object_unref(connection);
+    if (connection) {
+      // Explicitly close the bus connection so name loss is visible even
+      // if GLib retains an internal reference to the connection.
+      g_dbus_connection_close_sync(connection, nullptr, nullptr);
+      g_object_unref(connection);
+    }
     if (loop_) g_main_loop_unref(loop_);
     g_main_context_pop_thread_default(context_);
     if (context_) g_main_context_unref(context_);
@@ -390,14 +398,20 @@ gboolean timeout_loop(gpointer data) {
 
 }  // namespace
 
-int main(int argc, char**) {
+int main(int argc, char** argv) {
   try {
     if (argc > 1) {
+      std::string const mode = argv[1];
+      require(mode == "--pending-cancel" || mode == "--owner-loss", "unknown test mode");
       MockGlobalShortcutsPortal portal(true);
-      bool completed = false;
+      int completions = 0;
+      auto completion_status = rivet::system::GlobalShortcutBindStatus::bound;
       auto shortcuts = std::make_unique<rivet::system::GlobalShortcuts>();
       shortcuts->bind({{"toggle", "Toggle window", "ALT+space"}}, {},
-                      [&](auto) { completed = true; });
+                      [&](auto result) {
+                        ++completions;
+                        completion_status = result.status;
+                      });
       auto pump_until = [](auto predicate) {
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!predicate() && std::chrono::steady_clock::now() < deadline) {
@@ -407,9 +421,19 @@ int main(int argc, char**) {
         return predicate();
       };
       require(pump_until([&] { return portal.request_pending(); }), "pending request not observed");
-      shortcuts.reset();
-      require(pump_until([&] { return portal.request_closed(); }), "remote Request.Close not observed");
-      require(!completed, "destroyed controller delivered completion");
+      if (mode == "--owner-loss") {
+        portal.stop();
+        require(pump_until([&] { return completions != 0; }), "owner loss did not complete pending bind");
+        require(completions == 1 && completion_status == rivet::system::GlobalShortcutBindStatus::failed,
+                "owner loss must fail pending bind exactly once");
+        shortcuts.reset();
+        while (g_main_context_iteration(nullptr, FALSE)) {}
+        require(completions == 1, "late completion after owner loss");
+      } else {
+        shortcuts.reset();
+        require(pump_until([&] { return portal.request_closed(); }), "remote Request.Close not observed");
+        require(completions == 0, "destroyed controller delivered completion");
+      }
       return 0;
     }
     MockGlobalShortcutsPortal portal;
