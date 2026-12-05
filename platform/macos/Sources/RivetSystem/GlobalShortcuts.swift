@@ -20,12 +20,26 @@ public final class RivetGlobalShortcuts: @unchecked Sendable {
     /// Identifies a registered shortcut inside the Carbon event metadata.
     private static let hotKeySignature: OSType = 0x52565453  // 'RVTS'
 
+    // Carbon delivers events to a shared application target. IDs must be
+    // unique across controllers, not merely within a single controller.
+    private static let indexLock = NSLock()
+    nonisolated(unsafe) private static var nextIndex: UInt32 = 1
+
+    private static func allocateIndex() -> UInt32? {
+        indexLock.lock()
+        defer { indexLock.unlock() }
+        // Never reuse an ID: a queued event may outlive its registration.
+        guard nextIndex != 0 else { return nil }
+        let index = nextIndex
+        nextIndex = nextIndex == UInt32.max ? 0 : nextIndex + 1
+        return index
+    }
+
     private var eventHandler: EventHandlerRef?
     private var hotKeys: [UInt32: (ref: EventHotKeyRef?,
                                    id: String,
                                    modifiers: UInt32,
                                    keyCode: UInt32)] = [:]
-    private var nextIndex: UInt32 = 1
     private var activationHandler: ActivationHandler?
 
     public init() {
@@ -71,7 +85,7 @@ public final class RivetGlobalShortcuts: @unchecked Sendable {
     /// duplicate id, exactly like the Windows `Register`.
     @discardableResult
     public func register(shortcutID: String, trigger: String) -> Bool {
-        guard let parsed = Self.parse(trigger) else { return false }
+        guard eventHandler != nil, let parsed = Self.parse(trigger) else { return false }
         guard !hotKeys.values.contains(where: { $0.id == shortcutID }) else {
             return false
         }
@@ -80,26 +94,28 @@ public final class RivetGlobalShortcuts: @unchecked Sendable {
         guard !hotKeys.values.contains(where: {
             $0.modifiers == parsed.modifiers && $0.keyCode == parsed.keyCode
         }) else { return false }
+        guard let index = Self.allocateIndex() else { return false }
         var hotKeyRef: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature,
-                                     id: nextIndex)
+                                     id: index)
         let status = RegisterEventHotKey(parsed.keyCode,
                                          parsed.modifiers,
                                          hotKeyID,
                                          GetApplicationEventTarget(),
                                          0,
                                          &hotKeyRef)
-        guard status == noErr else { return false }
-        hotKeys[nextIndex] = (hotKeyRef, shortcutID,
+        guard status == noErr, let hotKeyRef else { return false }
+        hotKeys[index] = (hotKeyRef, shortcutID,
                               parsed.modifiers, parsed.keyCode)
-        nextIndex += 1
         return true
     }
 
     @discardableResult
     public func unregister(shortcutID: String) -> Bool {
         for (index, entry) in hotKeys where entry.id == shortcutID {
-            if let ref = entry.ref { UnregisterEventHotKey(ref) }
+            guard let ref = entry.ref, UnregisterEventHotKey(ref) == noErr else {
+                return false
+            }
             hotKeys.removeValue(forKey: index)
             return true
         }
@@ -194,12 +210,13 @@ public final class RivetGlobalShortcuts: @unchecked Sendable {
         ]
         if let code = ansiKeys[token] { return code }
         if token.first == "f", let number = Int(token.dropFirst()),
-           (1...12).contains(number) {
-            return UInt32(kVK_F1 + number - 1)
-        }
-        if token.first == "f", let number = Int(token.dropFirst()),
-           (13...20).contains(number) {
-            return UInt32(kVK_F13 + number - 13)
+           (1...20).contains(number) {
+            // Carbon function-key virtual codes are not contiguous.
+            let codes = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5,
+                         kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                         kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15,
+                         kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+            return UInt32(codes[number - 1])
         }
         return nil
     }
