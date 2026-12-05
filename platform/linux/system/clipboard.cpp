@@ -11,10 +11,11 @@ namespace {
 
 using TextHandler = Clipboard::TextHandler;
 
-void ReadClipboardText(GdkClipboard* clipboard, TextHandler completion) {
+void ReadClipboardText(GdkClipboard* clipboard, TextHandler completion,
+                       GCancellable* cancellable = nullptr) {
   auto* retained = new TextHandler(std::move(completion));
   gdk_clipboard_read_text_async(
-      clipboard, nullptr,
+      clipboard, cancellable,
       [](GObject* source, GAsyncResult* result, gpointer user_data) {
         std::unique_ptr<TextHandler> handler(
             static_cast<TextHandler*>(user_data));
@@ -56,6 +57,42 @@ struct Clipboard::Impl final : std::enable_shared_from_this<Clipboard::Impl> {
   gulong changed_signal = 0;
   std::uint64_t observation_generation = 0;
   ChangeHandler handler;
+  GCancellable* observation = nullptr;
+
+  void CancelObservation() noexcept {
+    ++observation_generation;
+    if (observation != nullptr) {
+      auto* pending = std::exchange(observation, nullptr);
+      g_cancellable_cancel(pending);
+      g_object_unref(pending);
+    }
+  }
+
+  void ObserveChange() {
+    if (!handler) return;
+    CancelObservation();
+    auto const generation = observation_generation;
+    auto weak = weak_from_this();
+    observation = g_cancellable_new();
+    try {
+      ReadClipboardText(
+          clipboard,
+          [weak, generation](std::optional<std::string> text, std::string error) {
+            auto owner = weak.lock();
+            if (!owner || generation != owner->observation_generation) return;
+            if (owner->observation != nullptr) {
+              g_object_unref(std::exchange(owner->observation, nullptr));
+            }
+            // Copy before dispatch: a callback may replace the handler or
+            // destroy the public Clipboard object.
+            auto callback = owner->handler;
+            if (callback) callback(std::move(text), std::move(error));
+          }, observation);
+    } catch (...) {
+      CancelObservation();
+      throw;
+    }
+  }
 
   Impl() {
     GdkDisplay* display = gdk_display_get_default();
@@ -69,25 +106,18 @@ struct Clipboard::Impl final : std::enable_shared_from_this<Clipboard::Impl> {
         clipboard, "changed",
         G_CALLBACK(+[](GdkClipboard*, gpointer user_data) {
           auto* self = static_cast<Impl*>(user_data);
-          if (!self->handler) return;
-          std::uint64_t const generation = ++self->observation_generation;
-          std::weak_ptr<Impl> weak = self->weak_from_this();
-          ReadClipboardText(
-              self->clipboard,
-              [weak, generation](std::optional<std::string> text,
-                                 std::string error) {
-                auto owner = weak.lock();
-                if (owner && generation == owner->observation_generation &&
-                    owner->handler) {
-                  auto handler = owner->handler;
-                  handler(std::move(text), std::move(error));
-                }
-              });
+          // No C++ exception may escape the GObject signal trampoline.
+          try {
+            self->ObserveChange();
+          } catch (...) {
+            g_warning("Rivet clipboard observation failed");
+          }
         }),
         this);
   }
 
   ~Impl() {
+    CancelObservation();
     if (clipboard != nullptr) {
       if (changed_signal != 0) {
         g_signal_handler_disconnect(clipboard, changed_signal);
@@ -101,7 +131,12 @@ bool Clipboard::available() { return gdk_display_get_default() != nullptr; }
 
 Clipboard::Clipboard() : impl_(std::make_shared<Impl>()) {}
 
-Clipboard::~Clipboard() = default;
+Clipboard::~Clipboard() {
+  // A callback may temporarily retain Impl. Stop observation at public
+  // destruction, not merely when the last internal reference disappears.
+  impl_->handler = {};
+  impl_->CancelObservation();
+}
 
 void Clipboard::read_text(TextHandler completion) const {
   if (!completion) {
@@ -119,7 +154,7 @@ void Clipboard::write_text(std::string const& text) const {
 }
 
 void Clipboard::set_change_handler(ChangeHandler handler) {
-  ++impl_->observation_generation;
+  impl_->CancelObservation();
   impl_->handler = std::move(handler);
 }
 

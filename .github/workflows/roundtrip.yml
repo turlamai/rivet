@@ -159,6 +159,9 @@ jobs:
             echo "headless Wayland compositor did not become ready" >&2
             exit 1
           }
+          # Exercise clipboard lifecycle on an isolated compositor before
+          # the application smoke test. No real desktop clipboard is touched.
+          timeout 30s "$RIVET_LINUX_ROUNDTRIP_STAGE/RivetIntegration" --clipboard-probe
           raco rivet package
           raco rivet verify
           test -x dist/Smoke-linux-x64/RivetHost
