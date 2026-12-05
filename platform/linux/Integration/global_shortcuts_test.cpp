@@ -1,3 +1,5 @@
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <future>
 #include <memory>
@@ -45,7 +47,8 @@ std::string option_string(GVariant* options, char const* name) {
 
 class MockGlobalShortcutsPortal final {
  public:
-  MockGlobalShortcutsPortal() {
+  explicit MockGlobalShortcutsPortal(bool hold_create = false)
+      : hold_create_(hold_create) {
     std::promise<std::string> started;
     auto ready = started.get_future();
     thread_ = std::thread(
@@ -74,6 +77,9 @@ class MockGlobalShortcutsPortal final {
   MockGlobalShortcutsPortal& operator=(MockGlobalShortcutsPortal const&) =
       delete;
 
+  bool request_pending() const { return request_pending_.load(); }
+  bool request_closed() const { return request_closed_.load(); }
+
  private:
   static void return_error(GDBusMethodInvocation* invocation,
                            char const* message) {
@@ -96,7 +102,14 @@ class MockGlobalShortcutsPortal final {
   static void method_called(GDBusConnection* connection, char const* sender,
                             char const*, char const* interface_name,
                             char const* method_name, GVariant* parameters,
-                            GDBusMethodInvocation* invocation, gpointer) {
+                            GDBusMethodInvocation* invocation, gpointer data) {
+    auto* self = static_cast<MockGlobalShortcutsPortal*>(data);
+    if (std::string(interface_name) == kRequestInterface &&
+        std::string(method_name) == "Close") {
+      self->request_closed_.store(true);
+      g_dbus_method_invocation_return_value(invocation, nullptr);
+      return;
+    }
     if (std::string(interface_name) == "org.freedesktop.portal.Session" &&
         std::string(method_name) == "Close") {
       g_dbus_method_invocation_return_value(invocation, nullptr);
@@ -124,6 +137,17 @@ class MockGlobalShortcutsPortal final {
       g_dbus_method_invocation_return_value(
           invocation, g_variant_new("(o)", request_path.c_str()));
 
+      if (self->hold_create_) {
+        static char const request_xml[] = R"XML(<node><interface name="org.freedesktop.portal.Request"><method name="Close"/></interface></node>)XML";
+        GDBusNodeInfo* info = g_dbus_node_info_new_for_xml(request_xml, nullptr);
+        static GDBusInterfaceVTable const request_vtable = {&method_called, nullptr, nullptr, {0}};
+        self->request_registration_ = g_dbus_connection_register_object(
+            connection, request_path.c_str(), info->interfaces[0], &request_vtable,
+            self, nullptr, nullptr);
+        g_dbus_node_info_unref(info);
+        self->request_pending_.store(self->request_registration_ != 0);
+        return;
+      }
       GVariantBuilder results;
       g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
       g_variant_builder_add(&results, "{sv}", "session_handle",
@@ -316,12 +340,12 @@ class MockGlobalShortcutsPortal final {
                                            nullptr, {0}};
       portal_registration = g_dbus_connection_register_object(
           connection, kPortalPath, portal_info->interfaces[0], &vtable,
-          nullptr, nullptr, &error);
+          this, nullptr, &error);
       require(portal_registration != 0,
               "could not register mock shortcut portal");
       session_registration = g_dbus_connection_register_object(
           connection, kSessionPath, session_info->interfaces[0], &vtable,
-          nullptr, nullptr, &error);
+          this, nullptr, &error);
       require(session_registration != 0,
               "could not register mock shortcut session");
 
@@ -331,6 +355,9 @@ class MockGlobalShortcutsPortal final {
       started.set_value(exception.what());
     }
 
+    if (connection && request_registration_) {
+      g_dbus_connection_unregister_object(connection, request_registration_);
+    }
     if (connection && session_registration) {
       g_dbus_connection_unregister_object(connection, session_registration);
     }
@@ -345,6 +372,10 @@ class MockGlobalShortcutsPortal final {
     if (context_) g_main_context_unref(context_);
   }
 
+  bool hold_create_ = false;
+  std::atomic<bool> request_pending_{false};
+  std::atomic<bool> request_closed_{false};
+  guint request_registration_ = 0;
   std::thread thread_;
   GMainContext* context_ = nullptr;
   GMainLoop* loop_ = nullptr;
@@ -359,8 +390,28 @@ gboolean timeout_loop(gpointer data) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char**) {
   try {
+    if (argc > 1) {
+      MockGlobalShortcutsPortal portal(true);
+      bool completed = false;
+      auto shortcuts = std::make_unique<rivet::system::GlobalShortcuts>();
+      shortcuts->bind({{"toggle", "Toggle window", "ALT+space"}}, {},
+                      [&](auto) { completed = true; });
+      auto pump_until = [](auto predicate) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!predicate() && std::chrono::steady_clock::now() < deadline) {
+          while (g_main_context_iteration(nullptr, FALSE)) {}
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return predicate();
+      };
+      require(pump_until([&] { return portal.request_pending(); }), "pending request not observed");
+      shortcuts.reset();
+      require(pump_until([&] { return portal.request_closed(); }), "remote Request.Close not observed");
+      require(!completed, "destroyed controller delivered completion");
+      return 0;
+    }
     MockGlobalShortcutsPortal portal;
     auto const support = rivet::system::GlobalShortcuts::support();
     require(support.available, "mock GlobalShortcuts portal was not detected");
