@@ -47,6 +47,13 @@ Linux 异步读取，因为 Wayland 按需从当前所有者传输剪贴板内�
 `NSSavePanel`，Linux 使用 GTK4 `GtkFileDialog`（GTK 4.10+），在可用时委托给桌面 portal。
 如果提供方返回非本地资源，Linux 会报告明确错误，而不是把其 URI 假装成文件系统路径。
 
+已合入主分支的 macOS 和 Linux 适配器支持应用主动取消：
+
+- macOS：取消正在等待 `RivetFileDialogs.openFiles` 或 `saveFile` 的 Swift Task。预取消直接返回空结果；面板在 MainActor 上取消，迟到的 AppKit 回调不会重复恢复 continuation。
+- Linux：使用接受调用者持有的 `GCancellable*` 的重载。GTK 在操作未完成时保留该 token；取消返回空结果和空错误字符串。回调在所属 GTK 主上下文交付（预取消可能同步完成）。
+
+取消不代表文件系统操作回滚、严格实时截止时间或父窗口销毁时自动取消。宿主需要明确管理 UI 所有权及关闭顺序。Windows 对应的取消 API 正在 PR #528 中验收，原有同步接口仍然受支持。
+
 ## Windows
 
 `platform/windows/system` 使用第一方 Win32 表面：
