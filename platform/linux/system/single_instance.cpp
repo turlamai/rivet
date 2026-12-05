@@ -1,9 +1,9 @@
 #include "system_services.hpp"
-#include "system_services_internal.hpp"
 
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/eventfd.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -111,7 +111,7 @@ std::string abstract_lease_name(std::string const& application_id) {
 
 SingleInstanceLease::SingleInstanceLease(std::string const& application_id)
     : application_id_(application_id) {
-  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
   if (fd < 0)
     throw std::runtime_error(std::string("single-instance socket failed: ") +
                              std::strerror(errno));
@@ -154,8 +154,8 @@ SingleInstanceLease::~SingleInstanceLease() {
   watching_.store(false);
   bool was_watching = watcher_.joinable();
   if (was_watching && wakeup_fd_ >= 0) {
-    ssize_t unused = ::write(wakeup_fd_, "x", 1);
-    (void)unused;
+    std::uint64_t const signal = 1;
+    while (::write(wakeup_fd_, &signal, sizeof(signal)) < 0 && errno == EINTR) {}
   }
   if (was_watching) watcher_.join();
   if (socket_fd_ >= 0) {
@@ -222,18 +222,18 @@ void SingleInstanceLease::set_activation_handler(ActivationHandler handler) {
   if (watcher_.joinable())
     throw std::runtime_error("activation handler is already installed");
 
-  // A close() does not reliably wake a thread blocked in accept(); poll on a
-  // self-pipe alongside the listening socket so shutdown is deterministic.
-  int pipe_fds[2];
-  if (::pipe2(pipe_fds, O_CLOEXEC) != 0)
-    throw std::runtime_error(std::string("single-instance pipe failed: ") +
+  // eventfd has one owned descriptor, cannot raise SIGPIPE and wakes both
+  // the listening poll and any partial-frame read.
+  wakeup_fd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (wakeup_fd_ < 0)
+    throw std::runtime_error(std::string("single-instance eventfd failed: ") +
                              std::strerror(errno));
-  wakeup_fd_ = pipe_fds[1];
 
   watching_.store(true);
   int listening_fd = socket_fd_;
-  int wake_fd = pipe_fds[0];
-  watcher_ = std::thread([this, listening_fd, wake_fd,
+  int wake_fd = wakeup_fd_;
+  try {
+    watcher_ = std::thread([this, listening_fd, wake_fd,
                           handler = std::move(handler)]() {
     while (watching_.load()) {
       pollfd watched[2]{{listening_fd, POLLIN, 0}, {wake_fd, POLLIN, 0}};
@@ -243,7 +243,8 @@ void SingleInstanceLease::set_activation_handler(ActivationHandler handler) {
         break;
       }
       if (watched[1].revents != 0) break;  // Wakeup: the lease is shutting down.
-      if (watched[0].revents == 0) continue;
+      if (watched[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+      if (!(watched[0].revents & POLLIN)) continue;
       int connection = ::accept4(listening_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
       if (connection < 0) {
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
@@ -263,6 +264,7 @@ void SingleInstanceLease::set_activation_handler(ActivationHandler handler) {
       }
       try {
         auto arguments = read_arguments(connection, wake_fd);
+        if (!watching_.load()) { ::close(connection); break; }
         unsigned char acknowledgement = 0x01;
         ssize_t unused = ::send(connection, &acknowledgement, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
         (void)unused;
@@ -272,7 +274,14 @@ void SingleInstanceLease::set_activation_handler(ActivationHandler handler) {
       }
       ::close(connection);
     }
-  });
+    watching_.store(false);
+    });
+  } catch (...) {
+    watching_.store(false);
+    ::close(wakeup_fd_);
+    wakeup_fd_ = -1;
+    throw;
+  }
 }
 
 
