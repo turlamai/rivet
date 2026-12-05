@@ -35,6 +35,7 @@ public enum RivetFileDialogs {
         filters: [RivetFileDialogFilter] = [],
         relativeTo window: NSWindow? = nil
     ) async -> [URL]? {
+        guard !Task.isCancelled else { return nil }
         let panel = NSOpenPanel()
         panel.title = title ?? ""
         panel.allowsMultipleSelection = allowsMultipleSelection
@@ -45,7 +46,7 @@ public enum RivetFileDialogs {
         }
 
         let response = await present(panel, relativeTo: window)
-        return response == .OK ? panel.urls : nil
+        return !Task.isCancelled && response == .OK ? panel.urls : nil
     }
 
     public static func saveFile(
@@ -54,13 +55,14 @@ public enum RivetFileDialogs {
         filters: [RivetFileDialogFilter] = [],
         relativeTo window: NSWindow? = nil
     ) async -> URL? {
+        guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
         panel.title = title ?? ""
         panel.nameFieldStringValue = suggestedName ?? ""
         panel.allowedContentTypes = contentTypes(for: filters)
 
         let response = await present(panel, relativeTo: window)
-        return response == .OK ? panel.url : nil
+        return !Task.isCancelled && response == .OK ? panel.url : nil
     }
 
     private static func contentTypes(for filters: [RivetFileDialogFilter]) -> [UTType] {
@@ -71,12 +73,58 @@ public enum RivetFileDialogs {
         _ panel: NSSavePanel,
         relativeTo window: NSWindow?
     ) async -> NSApplication.ModalResponse {
-        await withCheckedContinuation { continuation in
-            if let window {
-                panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-            } else {
-                panel.begin { continuation.resume(returning: $0) }
+        let session = RivetFileDialogSession()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: .cancel)
+                    return
+                }
+                session.start(
+                    continuation: continuation,
+                    cancel: { panel.cancel(nil) }
+                )
+                if let window {
+                    panel.beginSheetModal(for: window) { session.finish($0) }
+                } else {
+                    panel.begin { session.finish($0) }
+                }
             }
+        } onCancel: {
+            // The cancellation handler may execute on an arbitrary executor.
+            Task { @MainActor in session.cancel() }
         }
+    }
+}
+
+// Main-actor terminal ownership: clear the continuation and panel action
+// before dispatching cancellation or accepting any late AppKit completion.
+@MainActor
+final class RivetFileDialogSession {
+    private var continuation: CheckedContinuation<NSApplication.ModalResponse, Never>?
+    private var cancelAction: (() -> Void)?
+
+    func start(
+        continuation: CheckedContinuation<NSApplication.ModalResponse, Never>,
+        cancel: @escaping () -> Void
+    ) {
+        self.continuation = continuation
+        cancelAction = cancel
+    }
+
+    func finish(_ response: NSApplication.ModalResponse) {
+        guard let continuation else { return }
+        self.continuation = nil
+        cancelAction = nil
+        continuation.resume(returning: response)
+    }
+
+    func cancel() {
+        guard let continuation else { return }
+        let action = cancelAction
+        self.continuation = nil
+        cancelAction = nil
+        action?()
+        continuation.resume(returning: .cancel)
     }
 }
