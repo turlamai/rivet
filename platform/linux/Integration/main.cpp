@@ -242,6 +242,8 @@ int main(int argc, char** argv) {
     config.module_name = "backend";
     config.entry_symbol = "start";
     config.max_pending_requests = 32;
+    // Exercise the actual deadline worker in the existing roundtrip run.
+    config.response_timeout = std::chrono::seconds(1);
 
     std::mutex diagnostics_mutex;
     std::vector<rivet::DiagnosticRecord> diagnostics;
@@ -283,6 +285,81 @@ int main(int argc, char** argv) {
       if (!rejected) {
         throw std::runtime_error("invalid RPC submission was not rejected");
       }
+    }
+
+
+    progress("checking bounded RPC response wait");
+    auto timed = backend.request_for("wait-for-cancel", {}, std::chrono::seconds(30));
+    bool elapsed = false;
+    try {
+      (void)timed.get_for(std::chrono::milliseconds(20));
+    } catch (rivet::linux_runtime::RPCResponseTimeout const&) {
+      elapsed = true;
+    }
+    if (!elapsed) {
+      throw std::runtime_error("pending RPC did not time out");
+    }
+    backend.cancel(timed.id);
+    bool cancelled_after_timeout = false;
+    try {
+      (void)timed.get_for(std::chrono::seconds(5));
+    } catch (std::runtime_error const& error) {
+      cancelled_after_timeout = std::string(error.what()) == "request cancelled";
+    }
+    if (!cancelled_after_timeout) {
+      throw std::runtime_error("timed RPC did not complete after cancellation");
+    }
+
+    progress("checking explicit RPC response deadline");
+    auto explicit_timeout = backend.call_for("wait-for-cancel", {},
+                                             std::chrono::milliseconds(30));
+    if (explicit_timeout.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+      throw std::runtime_error("explicit timeout did not override default");
+    }
+    bool explicit_elapsed = false;
+    try {
+      (void)explicit_timeout.get();
+    } catch (std::runtime_error const& error) {
+      explicit_elapsed = std::string(error.what()) == "Rivet RPC response timeout";
+    }
+    if (!explicit_elapsed) {
+      throw std::runtime_error("explicit timeout produced wrong outcome");
+    }
+    auto callback_result = std::make_shared<std::promise<bool>>();
+    auto callback_future = callback_result->get_future();
+    backend.request_async_for("wait-for-cancel", {}, std::chrono::milliseconds(30),
+      [callback_result](auto result) {
+        bool elapsed = false;
+        try {
+          if (result.error) std::rethrow_exception(result.error);
+        } catch (std::runtime_error const& error) {
+          elapsed = std::string(error.what()) == "Rivet RPC response timeout";
+        } catch (...) {}
+        callback_result->set_value(elapsed);
+      });
+    if (callback_future.wait_for(std::chrono::seconds(3)) != std::future_status::ready ||
+        !callback_future.get()) {
+      throw std::runtime_error("explicit callback deadline failed");
+    }
+
+    progress("checking automatic RPC response timeout");
+    auto expired = backend.request("wait-for-cancel", {});
+    if (expired.result.wait_for(std::chrono::seconds(15)) != std::future_status::ready) {
+      throw std::runtime_error("native deadline worker did not complete the request");
+    }
+    bool timed_out = false;
+    try {
+      (void)expired.result.get();
+    } catch (std::runtime_error const& error) {
+      timed_out = std::string(error.what()) == "Rivet RPC response timeout";
+    }
+    if (!timed_out) {
+      throw std::runtime_error("automatic RPC timeout returned the wrong outcome");
+    }
+    auto recovered = backend.call("increment", {rivet::Value(std::int64_t{41})});
+    if (recovered.wait_for(std::chrono::seconds(15)) != std::future_status::ready ||
+        expect_int(recovered.get(), "increment after timeout") != 42) {
+      throw std::runtime_error("RPC did not recover after timeout");
     }
 
 
