@@ -99,6 +99,8 @@ struct GlobalShortcuts::Impl final
   bool bind_started = false;
   bool create_finished = false;
   bool bind_finished = false;
+  bool bound = false;
+  std::unordered_set<std::string> bound_ids;
   bool closing = false;
   std::string session_handle;
   std::vector<GlobalShortcutSpec> shortcuts;
@@ -138,6 +140,8 @@ struct GlobalShortcuts::Impl final
                              nullptr);
       session_handle.clear();
     }
+    bound = false;
+    bound_ids.clear();
     completion = nullptr;
     activation_handler = nullptr;
   }
@@ -145,7 +149,8 @@ struct GlobalShortcuts::Impl final
   void finish(GlobalShortcutBindResult result) {
     if (closing || !completion) return;
     BindHandler callback = std::move(completion);
-    if (result.status != GlobalShortcutBindStatus::bound) {
+    bound = result.status == GlobalShortcutBindStatus::bound;
+    if (!bound) {
       unsubscribe(activation_subscription);
       if (bus && !session_handle.empty()) {
         g_dbus_connection_call(bus, kPortalName, session_handle.c_str(),
@@ -261,7 +266,7 @@ struct GlobalShortcuts::Impl final
   static void session_created(GDBusConnection*, gchar const*, gchar const*,
                               gchar const*, gchar const*, GVariant* parameters,
                               gpointer data) {
-    Impl* impl = static_cast<Impl*>(data);
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
     if (impl->closing) return;
     impl->create_finished = true;
     impl->unsubscribe(impl->create_subscription);
@@ -279,16 +284,17 @@ struct GlobalShortcuts::Impl final
         g_variant_lookup(results, "session_handle", "&s", &handle) && handle;
     if (found) impl->session_handle = handle;
     g_variant_unref(results);
-    if (!found || impl->session_handle.empty()) {
+    if (!found || !g_variant_is_object_path(impl->session_handle.c_str())) {
+      impl->session_handle.clear();
       impl->finish({GlobalShortcutBindStatus::failed, {},
-                    "global shortcut portal returned no session handle"});
+                    "global shortcut portal returned no valid session handle"});
       return;
     }
 
     impl->activation_subscription = g_dbus_connection_signal_subscribe(
         impl->bus, kPortalName, kGlobalShortcutsInterface, "Activated",
         kPortalPath, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
-        &Impl::shortcut_activated, impl, nullptr);
+        &Impl::shortcut_activated, impl.get(), nullptr);
     impl->start_bind_shortcuts();
   }
 
@@ -335,7 +341,7 @@ struct GlobalShortcuts::Impl final
   static void shortcuts_bound(GDBusConnection*, gchar const*, gchar const*,
                               gchar const*, gchar const*, GVariant* parameters,
                               gpointer data) {
-    Impl* impl = static_cast<Impl*>(data);
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
     if (impl->closing) return;
     impl->bind_finished = true;
     impl->unsubscribe(impl->bind_subscription);
@@ -373,29 +379,34 @@ struct GlobalShortcuts::Impl final
       g_variant_unref(properties);
     }
     g_variant_unref(values);
+    for (auto const& binding : bindings) {
+      impl->bound_ids.insert(binding.id);
+    }
     impl->finish({GlobalShortcutBindStatus::bound, std::move(bindings), {}});
   }
 
   static void shortcut_activated(GDBusConnection*, gchar const*, gchar const*,
                                  gchar const*, gchar const*,
                                  GVariant* parameters, gpointer data) {
-    Impl* impl = static_cast<Impl*>(data);
-    if (impl->closing || !impl->activation_handler) return;
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    if (impl->closing || !impl->bound || !impl->activation_handler) return;
+    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(osta{sv})"))) return;
     gchar const* session = nullptr;
     gchar const* shortcut_id = nullptr;
     guint64 timestamp = 0;
     GVariant* options = nullptr;
     g_variant_get(parameters, "(&o&st@a{sv})", &session, &shortcut_id,
                   &timestamp, &options);
-    if (!session || impl->session_handle != session) {
+    if (!session || impl->session_handle != session || !shortcut_id ||
+        impl->bound_ids.find(shortcut_id) == impl->bound_ids.end()) {
       g_variant_unref(options);
       return;
     }
     gchar const* token = "";
     g_variant_lookup(options, "activation_token", "&s", &token);
     try {
-      impl->activation_handler(shortcut_id ? shortcut_id : "", timestamp,
-                               token ? token : "");
+      auto handler = impl->activation_handler;
+      handler(shortcut_id, timestamp, token ? token : "");
     } catch (...) {
       // A host callback must not unwind through GLib's C signal dispatcher.
     }
