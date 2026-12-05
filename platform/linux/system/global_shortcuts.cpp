@@ -96,6 +96,8 @@ struct GlobalShortcuts::Impl final
   guint create_subscription = 0;
   guint bind_subscription = 0;
   guint activation_subscription = 0;
+  guint closed_subscription = 0;
+  guint owner_watch = 0;
   bool bind_started = false;
   bool create_finished = false;
   bool bind_finished = false;
@@ -138,9 +140,46 @@ struct GlobalShortcuts::Impl final
     }
   }
 
+  void stop_watch() {
+    if (owner_watch) {
+      g_bus_unwatch_name(owner_watch);
+      owner_watch = 0;
+    }
+  }
+
+  void invalidate(char const* reason) {
+    if (closing) return;
+    // A lost session is terminal for this single-bind controller.
+    bound = false;
+    bound_ids.clear();
+    session_handle.clear();
+    create_request.clear();
+    bind_request.clear();
+    g_cancellable_cancel(cancellable);
+    unsubscribe(create_subscription);
+    unsubscribe(bind_subscription);
+    unsubscribe(activation_subscription);
+    unsubscribe(closed_subscription);
+    stop_watch();
+    if (completion) finish({GlobalShortcutBindStatus::failed, {}, reason});
+  }
+
+  static void owner_vanished(GDBusConnection*, gchar const*, gpointer data) {
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    impl->invalidate("GlobalShortcuts portal owner disappeared");
+  }
+
+  static void session_closed(GDBusConnection*, gchar const*, gchar const*,
+                             gchar const*, gchar const*, GVariant*, gpointer data) {
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    impl->invalidate("GlobalShortcuts portal session closed");
+  }
+
   void close() {
     if (closing) return;
     closing = true;
+    stop_watch();
+    unsubscribe(closed_subscription);
     g_cancellable_cancel(cancellable);
     unsubscribe(create_subscription);
     unsubscribe(bind_subscription);
@@ -165,6 +204,8 @@ struct GlobalShortcuts::Impl final
     BindHandler callback = std::move(completion);
     bound = result.status == GlobalShortcutBindStatus::bound;
     if (!bound) {
+      stop_watch();
+      unsubscribe(closed_subscription);
       bound_ids.clear();
       unsubscribe(create_subscription);
       unsubscribe(bind_subscription);
@@ -237,7 +278,10 @@ struct GlobalShortcuts::Impl final
       if (!detected.available) {
         call->impl->finish({GlobalShortcutBindStatus::unavailable, {},
                             detected.reason});
-      } else if (!call->impl->closing) {
+      } else if (!call->impl->closing && call->impl->completion) {
+        call->impl->owner_watch = g_bus_watch_name_on_connection(
+            call->impl->bus, kPortalName, G_BUS_NAME_WATCHER_FLAGS_NONE,
+            nullptr, &Impl::owner_vanished, call->impl.get(), nullptr);
         call->impl->start_create_session();
       }
       return;
@@ -287,7 +331,7 @@ struct GlobalShortcuts::Impl final
                               gchar const*, gchar const*, GVariant* parameters,
                               gpointer data) {
     auto impl = static_cast<Impl*>(data)->shared_from_this();
-    if (impl->closing) return;
+    if (impl->closing || !impl->completion) return;
     impl->create_finished = true;
     impl->create_request.clear();
     impl->unsubscribe(impl->create_subscription);
@@ -312,6 +356,10 @@ struct GlobalShortcuts::Impl final
       return;
     }
 
+    impl->closed_subscription = g_dbus_connection_signal_subscribe(
+        impl->bus, kPortalName, kSessionInterface, "Closed",
+        impl->session_handle.c_str(), nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+        &Impl::session_closed, impl.get(), nullptr);
     impl->activation_subscription = g_dbus_connection_signal_subscribe(
         impl->bus, kPortalName, kGlobalShortcutsInterface, "Activated",
         kPortalPath, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
@@ -364,7 +412,7 @@ struct GlobalShortcuts::Impl final
                               gchar const*, gchar const*, GVariant* parameters,
                               gpointer data) {
     auto impl = static_cast<Impl*>(data)->shared_from_this();
-    if (impl->closing) return;
+    if (impl->closing || !impl->completion) return;
     impl->bind_finished = true;
     impl->bind_request.clear();
     impl->unsubscribe(impl->bind_subscription);
