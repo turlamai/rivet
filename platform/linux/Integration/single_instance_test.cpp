@@ -5,8 +5,11 @@
 #include <unistd.h>
 #include <poll.h>
 #include <chrono>
+#include <cerrno>
 #include <cstring>
 #include <future>
+#include <filesystem>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -50,18 +53,42 @@ struct Peer {
     pollfd watched{fd, POLLIN, 0};
     require(::poll(&watched, 1, 3500) > 0, "peer read deadline");
     char byte = 0;
-    require(::recv(fd, &byte, 1, MSG_DONTWAIT) <= 0, "invalid frame acknowledged");
+    auto n = ::recv(fd, &byte, 1, MSG_DONTWAIT);
+    require(n == 0 || (n < 0 && errno == ECONNRESET),
+            "invalid frame acknowledged or peer remained open");
   }
 };
+
+std::size_t descriptor_count() {
+  // The iterator's own directory descriptor is included consistently in
+  // every snapshot. No other worker remains alive at these checkpoints.
+  return static_cast<std::size_t>(std::distance(
+      std::filesystem::directory_iterator("/proc/self/fd"),
+      std::filesystem::directory_iterator{}));
+}
 }
 
 int main() {
   auto id = "rivet-ipc-regression-" + std::to_string(::getpid());
+  const auto baseline = descriptor_count();
+  for (int iteration = 0; iteration < 32; ++iteration) {
+    {
+      SingleInstanceLease lease(id);
+      require(lease.is_primary(), "repeated lease acquisition");
+      lease.set_activation_handler([](auto) {});
+      SingleInstanceLease secondary(id);
+      require(secondary.forward_arguments({"cycle"}), "repeated forwarding");
+      { Peer peer(id); peer.word(1); peer.word(4097); peer.expect_closed(); }
+    }
+    require(descriptor_count() == baseline, "IPC descriptor leak across lifecycle");
+  }
+  // Declare callback-owned state before the watcher so unwinding a failed
+  // assertion joins the watcher before destroying its captured state.
+  std::promise<std::vector<std::string>> received;
+  auto delivery = received.get_future();
   auto primary = std::make_unique<SingleInstanceLease>(id);
   SingleInstanceLease secondary(id);
   require(primary->is_primary() && !secondary.is_primary(), "lease ownership");
-  std::promise<std::vector<std::string>> received;
-  auto delivery = received.get_future();
   primary->set_activation_handler([&](auto args) { received.set_value(std::move(args)); });
   require(!secondary.forward_arguments(std::vector<std::string>(65, "x")),
           "oversized count accepted");
