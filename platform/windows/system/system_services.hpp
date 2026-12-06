@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <winrt/base.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -247,16 +248,48 @@ struct FileDialogFilter final {
 // Native Common Item Dialogs. Call from the UI thread after COM has been
 // initialized (WinUI 3 does this for its application thread). Cancellation is
 // returned as std::nullopt; other HRESULT failures are raised as hresult_error.
+// One-shot cancellation token, safe to signal from any thread. The owning
+// UI thread polls the flag while the Common Item Dialog pumps messages.
+// Keep the token alive until the synchronous dialog call returns.
+class FileDialogCancellation final {
+ public:
+  void Cancel() noexcept { cancelled_.store(true, std::memory_order_release); }
+  [[nodiscard]] bool IsCancelled() const noexcept {
+    return cancelled_.load(std::memory_order_acquire);
+  }
+
+ private:
+  std::atomic<bool> cancelled_{false};
+};
+
 class FileDialogs final {
  public:
   static std::optional<std::vector<std::wstring>> OpenFiles(
       HWND owner, std::wstring const& title = L"",
       bool allow_multiple = false, bool select_folders = false,
       std::vector<FileDialogFilter> const& filters = {});
+  static std::optional<std::vector<std::wstring>> OpenFiles(
+      HWND owner, std::wstring const& title, bool allow_multiple,
+      bool select_folders, std::vector<FileDialogFilter> const& filters,
+      FileDialogCancellation const& cancellation);
   static std::optional<std::wstring> SaveFile(
       HWND owner, std::wstring const& title = L"",
       std::wstring const& suggested_name = L"",
       std::vector<FileDialogFilter> const& filters = {});
+  static std::optional<std::wstring> SaveFile(
+      HWND owner, std::wstring const& title, std::wstring const& suggested_name,
+      std::vector<FileDialogFilter> const& filters,
+      FileDialogCancellation const& cancellation);
+ private:
+  static std::optional<std::vector<std::wstring>> OpenFilesImpl(
+      HWND owner, std::wstring const& title, bool allow_multiple,
+      bool select_folders, std::vector<FileDialogFilter> const& filters,
+      FileDialogCancellation const* cancellation);
+  static std::optional<std::wstring> SaveFileImpl(
+      HWND owner, std::wstring const& title, std::wstring const& suggested_name,
+      std::vector<FileDialogFilter> const& filters,
+      FileDialogCancellation const* cancellation);
+
 };
 
 }  // namespace rivet::system
