@@ -382,6 +382,9 @@ jobs:
             "-DRIVET_RACKET_INCLUDE=$include" `
             "-DRIVET_RACKET_IMPORT_LIB=$importLib"
           cmake --build $nativeBuild --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Windows integration build failed' }
+          ctest --test-dir $nativeBuild -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Windows system services tests failed' }
 
           $integrationExe = Join-Path $nativeBuild 'Release\RivetIntegration.exe'
           if (-not (Test-Path $integrationExe)) { throw 'integration executable was not produced' }
