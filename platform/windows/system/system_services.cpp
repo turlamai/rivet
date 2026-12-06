@@ -706,10 +706,19 @@ LRESULT CALLBACK GlobalShortcuts::WndProc(HWND window, UINT message,
       auto const hotkey_id = static_cast<std::uint32_t>(wparam);
       for (auto const& entry : self->registered_) {
         if (entry.first == hotkey_id && self->handler_) {
-          self->handler_(entry.second,
-                         static_cast<std::uint64_t>(
-                             static_cast<unsigned long>(::GetMessageTime())),
-                         std::string());
+          // The callback may unregister the shortcut, replace itself, or
+          // destroy the controller. Copy everything before calling it and
+          // never access self or the registration vector afterwards.
+          try {
+            auto id = entry.second;
+            auto handler = self->handler_;
+            handler(id, static_cast<std::uint64_t>(
+                            static_cast<unsigned long>(::GetMessageTime())),
+                    std::string());
+          } catch (...) {
+            ::OutputDebugStringW(L"Rivet global shortcut callback failed\n");
+          }
+          return 0;
         }
       }
     }
@@ -747,11 +756,14 @@ bool GlobalShortcuts::Register(std::string const& shortcut_id,
   for (auto const& entry : registered_) {
     if (entry.second == shortcut_id) return false;
   }
+  // Allocate the bookkeeping entry before acquiring the OS registration.
+  // Allocation failure must not leave an untracked registered hotkey.
+  registered_.emplace_back(next_hotkey_id_, shortcut_id);
   if (::RegisterHotKey(window_, static_cast<int>(next_hotkey_id_), modifiers,
                        virtual_key) == 0) {
+    registered_.pop_back();
     return false;
   }
-  registered_.emplace_back(next_hotkey_id_, shortcut_id);
   ++next_hotkey_id_;
   return true;
 }
@@ -759,7 +771,9 @@ bool GlobalShortcuts::Register(std::string const& shortcut_id,
 bool GlobalShortcuts::Unregister(std::string const& shortcut_id) {
   for (auto entry = registered_.begin(); entry != registered_.end(); ++entry) {
     if (entry->second == shortcut_id) {
-      ::UnregisterHotKey(window_, static_cast<int>(entry->first));
+      if (::UnregisterHotKey(window_, static_cast<int>(entry->first)) == 0) {
+        return false;
+      }
       registered_.erase(entry);
       return true;
     }
