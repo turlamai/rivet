@@ -36,3 +36,9 @@ The store is an optional native UI layer. Generated RPC accessors and RVT1 frami
 ## Local operation activity
 
 Observe `store.activities` or query `store.activity(for: "counter")` to show a refresh spinner or disable editing while a write is pending. The activity is the most recently started unfinished local operation for a key, not a count of all transport requests. A state event can supersede its reply without clearing activity. Older completions cannot clear a newer operation's indicator. Failure, cancellation (when the operation returns), and reset clear the corresponding current indicator. A reset does not cancel underlying RPCs. Keep application errors in the view model and handle thrown errors explicitly.
+
+## Editable controls
+
+Use a main-actor `RivetStateEditor<Value>` for Equatable typed state when a native control needs a synchronous SwiftUI Binding but backend writes are asynchronous. Own it with the view model or StateObject, pass `editor.binding` to a TextField or Toggle, and call `try await editor.submit()` from an explicit Save action. Handle errors in the caller. Observe `isSubmitting` and `isDirty` to control buttons.
+
+Initialize with a known value or refresh the store and explicitly synchronize the editor. The editor does not automatically subscribe to store changes. Call `synchronize()` when appropriate to update the baseline without discarding a dirty draft, or `synchronize(discardEdits: true)` to replace it. `discard()` restores the last baseline. A successful submission adopts the latest cached backend value as baseline; edits made during the RPC remain intact. Concurrent submissions on the same editor are rejected. Failed submissions preserve the draft. This is explicit commit, not write-through per keystroke, automatic conflict resolution, or a remote compare-and-set operation.
