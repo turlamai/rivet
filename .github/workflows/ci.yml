@@ -168,6 +168,7 @@ jobs:
       - name: Install Rivet
         run: raco pkg install --auto --no-docs --name rivet --link "$PWD"
       - name: Test Swift runtime and C bridge
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
