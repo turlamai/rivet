@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import RivetRuntime
 
@@ -36,11 +37,24 @@ private struct ClientHarness {
     }
 }
 
+private enum TestPipeError: Error { case deadline, pollFailed }
+
 private func readExactly(_ handle: FileHandle, count: Int) throws -> Data {
     if count == 0 { return Data() }
     var result = Data()
     result.reserveCapacity(count)
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(10))
     while result.count < count {
+        guard clock.now < deadline else { throw TestPipeError.deadline }
+        var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        let ready = Darwin.poll(&descriptor, 1, 100)
+        if ready < 0 && errno == EINTR { continue }
+        guard ready >= 0 else { throw TestPipeError.pollFailed }
+        if ready == 0 { continue }
+        guard descriptor.revents & Int16(POLLIN | POLLHUP) != 0 else {
+            throw TestPipeError.pollFailed
+        }
         guard let chunk = try handle.read(upToCount: count - result.count),
               !chunk.isEmpty else {
             throw ClientError.unexpectedEOF
@@ -50,7 +64,7 @@ private func readExactly(_ handle: FileHandle, count: Int) throws -> Data {
     return result
 }
 
-private func readFrame(_ handle: FileHandle) throws -> RivetFrame {
+private func readFrameSync(_ handle: FileHandle) throws -> RivetFrame {
     let header = try readExactly(handle, count: 18)
     let length =
         UInt32(header[14]) |
@@ -61,6 +75,14 @@ private func readFrame(_ handle: FileHandle) throws -> RivetFrame {
     var complete = header
     complete.append(payload)
     return try decodeRivetFrame(complete)
+}
+
+private func readFrame(_ handle: FileHandle) async throws -> RivetFrame {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+            continuation.resume(with: Result { try readFrameSync(handle) })
+        }
+    }
 }
 
 private func writeFrame(_ frame: RivetFrame, to handle: FileHandle) throws {
@@ -110,7 +132,7 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
     let firstTask = Task {
         try await harness.client.call("first-pending")
     }
-    let firstRequest = try readFrame(harness.backendInput)
+    let firstRequest = try await readFrame(harness.backendInput)
     #expect(try requestName(firstRequest) == "first-pending")
 
     do {
@@ -135,7 +157,7 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
     let nextTask = Task {
         try await harness.client.call("after-release")
     }
-    let nextRequest = try readFrame(harness.backendInput)
+    let nextRequest = try await readFrame(harness.backendInput)
     #expect(try requestName(nextRequest) == "after-release")
     try writeFrame(
         RivetFrame(
@@ -167,7 +189,7 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
         try await harness.client.call("normal-after-cancel")
     }
 
-    var request = try readFrame(harness.backendInput)
+    var request = try await readFrame(harness.backendInput)
     var name = try requestName(request)
     if name != "normal-after-cancel" {
         Issue.record("pre-cancelled call leaked Request \(name)")
@@ -179,7 +201,7 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
             ),
             to: harness.backendOutput
         )
-        request = try readFrame(harness.backendInput)
+        request = try await readFrame(harness.backendInput)
         name = try requestName(request)
     }
 
@@ -213,12 +235,12 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
         try await harness.client.call("cancel-after-send")
     }
 
-    let request = try readFrame(harness.backendInput)
+    let request = try await readFrame(harness.backendInput)
     #expect(request.type == .request)
     #expect(try requestName(request) == "cancel-after-send")
 
     task.cancel()
-    let cancel = try readFrame(harness.backendInput)
+    let cancel = try await readFrame(harness.backendInput)
     #expect(cancel.type == .cancel)
     #expect(cancel.id == request.id)
     #expect(cancel.payload.isEmpty)
@@ -246,9 +268,9 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
     let task = Task {
         try await harness.client.call("deadline", responseTimeout: .milliseconds(50))
     }
-    let request = try readFrame(harness.backendInput)
+    let request = try await readFrame(harness.backendInput)
     #expect(try requestName(request) == "deadline")
-    let cancel = try readFrame(harness.backendInput)
+    let cancel = try await readFrame(harness.backendInput)
     #expect(cancel.type == .cancel)
     #expect(cancel.id == request.id)
     do {
@@ -258,7 +280,7 @@ private func makeClientHarness(maxPendingRequests: Int = 1024) throws -> ClientH
         #expect(error as? RivetRPCResponseTimeout == .elapsed)
     }
     let next = Task { try await harness.client.call("next") }
-    let nextRequest = try readFrame(harness.backendInput)
+    let nextRequest = try await readFrame(harness.backendInput)
     #expect(nextRequest.id != request.id)
     try writeFrame(RivetFrame(type: .response, id: request.id,
                               payload: try encodeRivetValue(.int64(99))), to: harness.backendOutput)
@@ -332,12 +354,12 @@ private final class StopOnDispatch: @unchecked Sendable {
     let task = Task {
         try await harness.client.call("fast", responseTimeout: .seconds(5))
     }
-    let request = try readFrame(harness.backendInput)
+    let request = try await readFrame(harness.backendInput)
     try writeFrame(RivetFrame(type: .response, id: request.id,
                               payload: try encodeRivetValue(.int64(42))), to: harness.backendOutput)
     #expect(try await task.value == .int64(42))
     let next = Task { try await harness.client.call("next") }
-    let nextRequest = try readFrame(harness.backendInput)
+    let nextRequest = try await readFrame(harness.backendInput)
     #expect(try requestName(nextRequest) == "next")
     try writeFrame(RivetFrame(type: .response, id: nextRequest.id,
                               payload: try encodeRivetValue(.int64(7))), to: harness.backendOutput)
