@@ -376,3 +376,56 @@ private final class StopOnDispatch: @unchecked Sendable {
         #expect(error as? RivetRPCResponseTimeout == .invalidDuration)
     }
 }
+
+private final class StopOnCancellationDiagnostic: @unchecked Sendable {
+    weak var client: RivetClient?
+
+    func receive(_ record: RivetDiagnosticRecord) {
+        if record.event == "request-cancel" {
+            client?.stop()
+        }
+    }
+}
+
+@Test func cancellationDiagnosticCanStopClientWithoutDeadlock() async throws {
+    let backendToClient = Pipe()
+    let clientToBackend = Pipe()
+    let hook = StopOnCancellationDiagnostic()
+    let client = RivetClient(
+        input: backendToClient.fileHandleForReading,
+        output: clientToBackend.fileHandleForWriting,
+        diagnosticSink: { hook.receive($0) }
+    )
+    hook.client = client
+    defer {
+        client.stop()
+        try? backendToClient.fileHandleForWriting.close()
+        try? clientToBackend.fileHandleForReading.close()
+    }
+    try writeFrame(RivetFrame(type: .hello, id: 0, payload: try encodeRivetValue(
+        .list([.string("rivet"), .int64(Int64(rivetProtocolVersion))])
+    )), to: backendToClient.fileHandleForWriting)
+    try client.start()
+
+    let task = Task { try await client.call("cancel-and-stop") }
+    let request = try await readFrame(clientToBackend.fileHandleForReading)
+    #expect(try requestName(request) == "cancel-and-stop")
+    // Invoke explicit cancellation on a separate queue so a regression does
+    // not monopolize the cooperative executor while awaiting wire frames.
+    DispatchQueue.global(qos: .userInitiated).async {
+        client.cancel(request.id)
+    }
+    let cancel = try await readFrame(clientToBackend.fileHandleForReading)
+    #expect(cancel.type == .cancel)
+    #expect(cancel.id == request.id)
+    let shutdown = try await readFrame(clientToBackend.fileHandleForReading)
+    #expect(shutdown.type == .shutdown)
+    do {
+        _ = try await task.value
+        Issue.record("stopped request unexpectedly succeeded")
+    } catch ClientError.stopped {
+        // The reentrant diagnostic stopped the client and drained pending work.
+    } catch {
+        Issue.record("unexpected error: \(error)")
+    }
+}
