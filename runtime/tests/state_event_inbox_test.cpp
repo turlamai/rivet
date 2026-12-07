@@ -1,4 +1,4 @@
-#include "rivet/state_event_inbox.hpp"
+#include "rivet/state_event_relay.hpp"
 #include "rivet/state_projection.hpp"
 
 #include <array>
@@ -13,7 +13,75 @@ static Value event(std::string name, std::int64_t value) {
   return Value(Value::List{Value(std::move(name)), Value(value)});
 }
 
+static void test_relay() {
+  using Relay = rivet::StateEventRelay;
+  using R = Relay::Receipt;
+  std::vector<Relay::Task> tasks;
+  std::vector<std::int64_t> seen;
+  unsigned overflows = 0;
+  auto schedule = [&](Relay::Task task) {
+    tasks.push_back(std::move(task));
+    return true;
+  };
+  auto consume = [&](StateEventInbox::Batch batch) {
+    if (batch.overflow) ++overflows;
+    for (auto const& change : batch.changes)
+      seen.push_back(std::get<std::int64_t>(change.value.data));
+  };
+  auto run = [&] {
+    assert(!tasks.empty());
+    auto task = std::move(tasks.front());
+    tasks.erase(tasks.begin());
+    task();
+  };
+  auto relay = Relay::create(schedule, consume, 3);
+  assert(relay->receive("other", Value{}) == R::ignored);
+  assert(tasks.empty());
+  assert(relay->receive("$state", event("x", 1)) == R::queued);
+  assert(relay->receive("$state", event("x", 2)) == R::queued);
+  assert(tasks.size() == 1 && seen.empty());
+  run();
+  assert((seen == std::vector<std::int64_t>{1, 2}));
+  assert(relay->receive("$state", event("x", 3)) == R::queued);
+  assert(tasks.size() == 1);
+  relay->close();
+  run();
+  assert(seen.size() == 2);
+  assert(relay->receive("$state", event("x", 4)) == R::closed);
+
+  auto limited = Relay::create(schedule, consume, 1);
+  assert(limited->receive("$state", event("x", 5)) == R::queued);
+  assert(limited->receive("$state", event("x", 6)) == R::overflow);
+  assert(tasks.size() == 1);
+  run();
+  assert(overflows == 1 && seen.size() == 2);
+  assert(limited->receive("$state", event("x", 7)) == R::closed);
+
+  auto rejected = Relay::create([](Relay::Task) { return false; }, consume);
+  assert(rejected->receive("$state", event("x", 8)) == R::schedule_failed);
+  assert(rejected->receive("$state", event("x", 9)) == R::closed);
+  auto throwing = Relay::create([](Relay::Task) -> bool {
+    throw std::runtime_error("dispatcher unavailable");
+  }, consume);
+  assert(throwing->receive("$state", event("x", 10)) == R::schedule_failed);
+  assert(throwing->receive("$state", event("x", 11)) == R::closed);
+
+  auto destroyed = Relay::create(schedule, consume);
+  assert(destroyed->receive("$state", event("x", 12)) == R::queued);
+  destroyed.reset();
+  run();
+  assert(seen.size() == 2);
+
+  auto bad_consumer = Relay::create(schedule, [](StateEventInbox::Batch) {
+    throw std::runtime_error("consumer failed");
+  });
+  assert(bad_consumer->receive("$state", event("x", 13)) == R::queued);
+  run();
+  assert(bad_consumer->receive("$state", event("x", 14)) == R::closed);
+}
+
 int main() {
+  test_relay();
   StateEventInbox inbox(128);
   assert(inbox.receive("other", Value{}) == Receipt::ignored);
   assert(inbox.receive("$state", Value{}) == Receipt::ignored);
