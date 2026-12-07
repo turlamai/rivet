@@ -197,6 +197,30 @@ RKT
     (check-true (string-contains? ui-swift "public func set_counter("))
 
 
+    ;; Exercise the same project-level switch used by the CLI and freshness gate.
+    (define enabled-project
+      (rivet-project project-root
+                     (hash-set (rivet-project-config project) 'swift-state-keys #t)))
+    (define swift-output-path
+      (project-path project "macos-host" "Sources" "RivetHost" "GeneratedBackend.swift"))
+    (define original-swift-output (file->string swift-output-path))
+    (check-false (project-swift-state-keys? project))
+    (check-true (project-swift-state-keys? enabled-project))
+    (check-equal? (hash-ref (check-generated-clients enabled-project) 'stale)
+                  (list swift-output-path))
+    (void (generate-clients! enabled-project))
+    (check-true (string-contains? (file->string swift-output-path) "public enum RivetStates"))
+    (check-true (hash-ref (check-report->json (check-generated-clients enabled-project)) 'fresh?))
+    (check-equal? (hash-ref (check-generated-clients project) 'stale)
+                  (list swift-output-path))
+    (void (generate-clients! project))
+    (check-equal? (file->string swift-output-path) original-swift-output)
+    (define invalid-project
+      (rivet-project project-root
+                     (hash-set (rivet-project-config project) 'swift-state-keys "true")))
+    (check-exn exn:fail:contract?
+               (lambda () (project-swift-state-keys? invalid-project)))
+
     ;; Release freshness gate (issue #245): a fresh regeneration matches the
     ;; tree; a hand-edited generated file or a stale version stamp is reported
     ;; as stale, and a deleted file as missing. Running the writer repairs it
