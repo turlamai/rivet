@@ -4,6 +4,7 @@
 #include "MainWindow.g.cpp"
 #endif
 #include "GeneratedBackend.hpp"
+#include "state_scheduler.hpp"
 
 #include <cstdint>
 #include <stdexcept>
@@ -163,6 +164,7 @@ void MainWindow::Increment_Click(
 
 void MainWindow::IncrementAsync() {
   auto const dispatcher = DispatcherQueue();
+  auto const schedule = rivet::windows::state_scheduler(dispatcher);
   auto const weak = get_weak();
   auto backend = backend_;
   if (backend == nullptr || !backend->running()) {
@@ -177,10 +179,10 @@ void MainWindow::IncrementAsync() {
     rivet_app::API api(*backend);
     (void)api.set_counter_async(
         next,
-        [dispatcher, weak](rivet_app::Result<std::int64_t> result) {
+        [schedule, weak](rivet_app::Result<std::int64_t> result) {
           try {
             auto const stored = result.get();
-            dispatcher.TryEnqueue([weak, stored] {
+            (void)schedule([weak, stored] {
               if (auto window = weak.get()) {
                 window->count_.store(stored, std::memory_order_relaxed);
                 std::wstring text = L"Count: ";
@@ -191,7 +193,7 @@ void MainWindow::IncrementAsync() {
             });
           } catch (std::exception const& e) {
             auto message = std::string(e.what());
-            dispatcher.TryEnqueue([weak, message = std::move(message)] {
+            (void)schedule([weak, message = std::move(message)] {
               if (auto window = weak.get()) {
                 window->SetErrorUi(message);
                 window->IncrementButton().IsEnabled(true);
