@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import RivetRuntime
 @testable import RivetUI
@@ -165,4 +166,36 @@ private actor StateRPC: RivetRPCClient {
     let pair = Pair(left: 1, right: 2)
     store.apply(.init(name: key.name, value: try key.encode(pair)))
     #expect(try store.value(for: key) == pair)
+}
+
+@Test func primitiveAndComposedStateCodecs() throws {
+    let enabled = RivetStateKey<Bool>.bool("enabled")
+    #expect(try enabled.encode(false) == .bool(false))
+    #expect(try enabled.decode(.bool(true)))
+    #expect(throws: RivetStateCodecError.self) { try enabled.decode(.int64(1)) }
+    let bytes = RivetStateKey<Data>.bytes("payload")
+    let payload = Data([0, 255])
+    #expect(try bytes.decode(bytes.encode(payload)) == payload)
+    let any = RivetStateKey<RivetValue>.any("raw")
+    #expect(try any.decode(.null) == .null)
+    let key = RivetStateKey<Int64>.int64("numbers").list().optional()
+    #expect(try key.encode(nil) == .null)
+    #expect(try key.decode(.null) == nil)
+    #expect(try key.decode(.list([])) == [])
+    #expect(try key.decode(key.encode([Int64.min, Int64.max])) == [Int64.min, Int64.max])
+    #expect(throws: RivetStateCodecError.self) { try key.decode(.bool(false)) }
+    #expect(throws: RivetStateCodecError.self) { try key.decode(.list([.string("bad")])) }
+}
+
+@MainActor @Test func optionalStateDistinguishesUnloadedFromLoadedNull() throws {
+    let store = RivetStateStore(client: StateRPC())
+    let key = RivetStateKey<String>.string("selection").optional()
+    let unloaded = try store.value(for: key)
+    if case .none = unloaded {} else { Issue.record("expected unloaded state") }
+    store.apply(.init(name: "selection", value: .null))
+    let loaded = try store.value(for: key)
+    if case .some(.none) = loaded {} else { Issue.record("expected loaded null") }
+    store.apply(.init(name: "selection", value: .string("")))
+    let selected = try store.value(for: key)
+    if case .some(.some("")) = selected {} else { Issue.record("expected loaded empty string") }
 }
