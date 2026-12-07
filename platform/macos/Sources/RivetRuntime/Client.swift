@@ -349,16 +349,19 @@ public final class RivetClient: @unchecked Sendable {
         }
 
         do {
+            try output.write(contentsOf: data)
+            stateLock.unlock()
+            writeLock.unlock()
+            // Diagnostic sinks are application callbacks. Never invoke them
+            // while holding the writer or registry locks: a sink may stop the
+            // client or issue another cancellation synchronously.
             noteProtocolEvent("cancel")
             diagnose(
                 layer: "native-client",
                 event: "request-cancel",
-                status: "begin",
+                status: "success",
                 requestID: requestID
             )
-            try output.write(contentsOf: data)
-            stateLock.unlock()
-            writeLock.unlock()
         } catch {
             // Keep ownership until we have removed this exact pending entry.
             // A future wrapped allocation cannot reuse the ID before the failed
