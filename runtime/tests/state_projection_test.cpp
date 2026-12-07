@@ -1,4 +1,4 @@
-#include "rivet/state_projection.hpp"
+#include "rivet/state_key.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -46,4 +46,31 @@ int main() {
   assert(!store.activity("count"));
   assert(!store.complete(failed, number(8)));
   assert(count() == 7);
+
+  auto key = rivet::primitive_state_key<std::int64_t>("count");
+  assert(rivet::read_state(store, key) == 7);
+  auto optional = rivet::optional_state_key(key);
+  store.reset();
+  assert(!rivet::read_state(store, optional));
+  store.apply("count", Value{});
+  auto loaded_null = rivet::read_state(store, optional);
+  assert(loaded_null.has_value() && !loaded_null->has_value());
+  store.apply("count", optional.encode(std::optional<std::int64_t>(9)));
+  assert(rivet::read_state(store, optional).value().value() == 9);
+  auto list = rivet::list_state_key(key);
+  std::vector<std::int64_t> samples{1, 2, 3};
+  store.apply("count", list.encode(samples));
+  assert(rivet::read_state(store, list).value() == samples);
+  bool rejected = false;
+  try { (void)rivet::read_state(store, key); }
+  catch (std::invalid_argument const&) { rejected = true; }
+  assert(rejected);
+  auto flags = rivet::list_state_key(rivet::primitive_state_key<bool>("flags"));
+  std::vector<bool> bits{false, true};
+  assert(flags.decode(flags.encode(bits)) == bits);
+  auto bytes = rivet::primitive_state_key<rivet::Bytes>("bytes");
+  assert(bytes.decode(bytes.encode({0, 255})) == rivet::Bytes({0, 255}));
+  auto raw = rivet::primitive_state_key<Value>("raw");
+  assert(std::get<std::string>(raw.decode(raw.encode(Value("text"))).data) == "text");
 }
+
