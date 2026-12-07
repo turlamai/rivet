@@ -25,7 +25,8 @@ public final class RivetStateEventRelay: @unchecked Sendable {
         self.overflow = onOverflow
     }
 
-    /// Returns false for unrelated/malformed events or a closed relay.
+    /// Returns true only for an enqueued event. Unrelated/malformed events,
+    /// closed relays and the event that triggers overflow return false.
     /// Overflow invalidates the stream; the host must reconnect or refresh
     /// through a new relay instead of silently accepting a partial stream.
     @discardableResult
@@ -35,7 +36,8 @@ public final class RivetStateEventRelay: @unchecked Sendable {
         }
         lock.lock()
         guard !closed, !lost else { lock.unlock(); return false }
-        if queued.count == capacity {
+        let accepted = queued.count < capacity
+        if !accepted {
             queued.removeAll()
             lost = true
         } else {
@@ -47,7 +49,7 @@ public final class RivetStateEventRelay: @unchecked Sendable {
         if shouldSchedule {
             Task { @MainActor [weak self] in self?.drain() }
         }
-        return true
+        return accepted
     }
 
     /// Call on the main actor before resetting/replacing the store. No
@@ -58,6 +60,13 @@ public final class RivetStateEventRelay: @unchecked Sendable {
         closed = true
         queued.removeAll()
         lock.unlock()
+    }
+
+    // Synchronous helper keeps NSLock usage outside async contexts.
+    private func canDeliver() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !closed && !lost
     }
 
     private func takeBatch() -> (changes: [RivetStateChange], overflow: Bool) {
@@ -79,10 +88,7 @@ public final class RivetStateEventRelay: @unchecked Sendable {
             return
         }
         for change in batch.changes {
-            lock.lock()
-            let valid = !closed && !lost
-            lock.unlock()
-            guard valid else { return }
+            guard canDeliver() else { return }
             deliver(change)
         }
     }
