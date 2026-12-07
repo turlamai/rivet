@@ -199,3 +199,45 @@ private actor StateRPC: RivetRPCClient {
     let selected = try store.value(for: key)
     if case .some(.some("")) = selected {} else { Issue.record("expected loaded empty string") }
 }
+
+@MainActor @Test func stateActivitySurvivesEventsAndOlderCompletions() async throws {
+    let rpc = StateRPC()
+    let store = RivetStateStore(client: rpc)
+    #expect(store.activity(for: "count") == nil)
+    let read = Task { try await store.refresh("count") }
+    await rpc.waitForCall()
+    #expect(store.activity(for: "count") == .refreshing)
+    let write = Task { try await store.set("count", value: .int64(8)) }
+    await rpc.waitForCall(2)
+    #expect(store.activity(for: "count") == .writing)
+    await rpc.reply(.int64(1))
+    _ = try await read.value
+    #expect(store.activity(for: "count") == .writing)
+    store.apply(.init(name: "count", value: .int64(7)))
+    #expect(store.activity(for: "count") == .writing)
+    await rpc.reply(.int64(8))
+    _ = try await write.value
+    #expect(store.activity(for: "count") == nil)
+    #expect(store.value(for: "count") == .int64(7))
+}
+
+@MainActor @Test func stateActivityResetDoesNotRetireNewOperation() async throws {
+    let rpc = StateRPC()
+    let store = RivetStateStore(client: rpc)
+    let old = Task { try await store.refresh("count") }
+    await rpc.waitForCall()
+    store.reset()
+    #expect(store.activities.isEmpty)
+    let newer = Task { try await store.refresh("count") }
+    await rpc.waitForCall(2)
+    await rpc.reply(.int64(1))
+    _ = try await old.value
+    #expect(store.activity(for: "count") == .refreshing)
+    await rpc.fail()
+    do {
+        _ = try await newer.value
+        Issue.record("expected backend failure")
+    } catch StateRPCError.rejected {}
+    #expect(store.activities.isEmpty)
+    #expect(store.values.isEmpty)
+}
