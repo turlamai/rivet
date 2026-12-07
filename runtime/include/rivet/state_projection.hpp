@@ -22,6 +22,10 @@ class StateProjection final {
     Ticket(Ticket const&) = default;
     Ticket& operator=(Ticket const&) = default;
 
+    bool operator==(Ticket const& other) const noexcept {
+      return identity_ == other.identity_;
+    }
+
    private:
     friend class StateProjection;
     explicit Ticket(std::string name)
