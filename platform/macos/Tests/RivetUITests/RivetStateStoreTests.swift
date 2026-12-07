@@ -363,3 +363,37 @@ private enum RelayTestError: Error { case deadline }
     try await awaitRelayCondition { store.value(for: "new") == .int64(3) }
     #expect(store.value(for: "old") == nil)
 }
+
+@MainActor @Test func relayAndEditorIntegrateWithTypedStateProjection() async throws {
+    let rpc = StateRPC()
+    let store = RivetStateStore(client: rpc)
+    let relay = RivetStateEventRelay(store: store) {
+        Issue.record("unexpected overflow")
+    }
+    defer { relay.close() }
+    let key = RivetStateKey<Int64>.int64("counter")
+    let editor = RivetStateEditor(store: store, key: key, initialValue: 0)
+
+    #expect(relay.receive(eventName: "$state", value: .list([.string("counter"), .int64(1)])))
+    try await awaitRelayCondition { store.value(for: "counter") == .int64(1) }
+    #expect(try editor.synchronize())
+    #expect(editor.draft == 1)
+
+    editor.binding.wrappedValue = 5
+    let submission = Task { try await editor.submit() }
+    await rpc.waitForCall()
+    #expect(store.activity(for: "counter") == .writing)
+    #expect(relay.receive(eventName: "$state", value: .list([.string("counter"), .int64(4)])))
+    try await awaitRelayCondition { store.value(for: "counter") == .int64(4) }
+    await rpc.reply(.int64(3))
+    #expect(try await submission.value == 3)
+    #expect(editor.baseline == 4)
+    #expect(editor.draft == 4)
+    #expect(!editor.isDirty)
+    #expect(store.activities.isEmpty)
+
+    relay.close()
+    store.reset()
+    #expect(!relay.receive(eventName: "$state", value: .list([.string("counter"), .int64(99)])))
+    #expect(store.values.isEmpty)
+}
