@@ -292,3 +292,74 @@ private actor StateRPC: RivetRPCClient {
     #expect(try editor.synchronize(discardEdits: true))
     #expect(editor.draft == "new remote")
 }
+
+@MainActor
+private func awaitRelayCondition(_ condition: () -> Bool) async throws {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(5))
+    while !condition() {
+        guard clock.now < deadline else { throw RelayTestError.deadline }
+        try await clock.sleep(for: .milliseconds(5))
+    }
+}
+
+private enum RelayTestError: Error { case deadline }
+
+@MainActor @Test func relayPreservesSerialTransportOrder() async throws {
+    let store = RivetStateStore(client: StateRPC())
+    let relay = RivetStateEventRelay(store: store, capacity: 16) {
+        Issue.record("unexpected overflow")
+    }
+    defer { relay.close() }
+    let accepted = await Task.detached {
+        var accepted = true
+        for value in 0..<10 {
+            if !relay.receive(eventName: "$state", value: .list([.string("count"), .int64(Int64(value))])) {
+                accepted = false
+            }
+        }
+        return accepted
+    }.value
+    #expect(accepted)
+    try await awaitRelayCondition { store.value(for: "count") == .int64(9) }
+    #expect(!relay.receive(eventName: "other", value: .null))
+    #expect(!relay.receive(eventName: "$state", value: .list([.string("count")])))
+}
+
+@MainActor @Test func relayOverflowRejectsPartialBatchAndNotifiesOnce() async throws {
+    let store = RivetStateStore(client: StateRPC())
+    var notifications = 0
+    let relay = RivetStateEventRelay(store: store, capacity: 2) {
+        notifications += 1
+    }
+    defer { relay.close() }
+    // No suspension before overflow: the scheduled main-actor drain cannot
+    // run until all assertions on this batch have been made.
+    #expect(relay.receive(eventName: "$state", value: .list([.string("count"), .int64(1)])))
+    #expect(relay.receive(eventName: "$state", value: .list([.string("count"), .int64(2)])))
+    #expect(!relay.receive(eventName: "$state", value: .list([.string("count"), .int64(3)])))
+    #expect(!relay.receive(eventName: "$state", value: .list([.string("count"), .int64(4)])))
+    try await awaitRelayCondition { notifications == 1 }
+    #expect(store.values.isEmpty)
+    #expect(!relay.receive(eventName: "$state", value: .list([.string("count"), .int64(5)])))
+    #expect(notifications == 1)
+}
+
+@MainActor @Test func closedRelayCannotUpdateReplacementSession() async throws {
+    let store = RivetStateStore(client: StateRPC())
+    let old = RivetStateEventRelay(store: store) {
+        Issue.record("unexpected old relay overflow")
+    }
+    #expect(old.receive(eventName: "$state", value: .list([.string("old"), .int64(1)])))
+    old.close()
+    old.close()
+    store.reset()
+    #expect(!old.receive(eventName: "$state", value: .list([.string("old"), .int64(2)])))
+    let fresh = RivetStateEventRelay(store: store) {
+        Issue.record("unexpected new relay overflow")
+    }
+    defer { fresh.close() }
+    #expect(fresh.receive(eventName: "$state", value: .list([.string("new"), .int64(3)])))
+    try await awaitRelayCondition { store.value(for: "new") == .int64(3) }
+    #expect(store.value(for: "old") == nil)
+}
