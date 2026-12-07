@@ -241,3 +241,54 @@ private actor StateRPC: RivetRPCClient {
     #expect(store.activities.isEmpty)
     #expect(store.values.isEmpty)
 }
+
+@MainActor @Test func stateEditorPreservesEditsMadeDuringSubmission() async throws {
+    let rpc = StateRPC()
+    let store = RivetStateStore(client: rpc)
+    let editor = RivetStateEditor(store: store, key: .int64("count"), initialValue: 1)
+    editor.binding.wrappedValue = 10
+    #expect(editor.isDirty)
+    let submission = Task { try await editor.submit() }
+    await rpc.waitForCall()
+    #expect(editor.isSubmitting)
+    editor.edit(20)
+    do {
+        _ = try await editor.submit()
+        Issue.record("concurrent submission accepted")
+    } catch RivetStateEditorError.alreadySubmitting {}
+    await rpc.reply(.int64(8))
+    #expect(try await submission.value == 8)
+    #expect(editor.baseline == 8)
+    #expect(editor.draft == 20)
+    #expect(editor.isDirty)
+    #expect(!editor.isSubmitting)
+    editor.discard()
+    #expect(editor.draft == 8)
+    #expect(!editor.isDirty)
+}
+
+@MainActor @Test func stateEditorSyncAndFailedWritePreserveDraft() async throws {
+    let rpc = StateRPC()
+    let store = RivetStateStore(client: rpc)
+    let editor = RivetStateEditor(store: store, key: .string("title"), initialValue: "initial")
+    store.apply(.init(name: "title", value: .string("remote")))
+    #expect(try editor.synchronize())
+    #expect(editor.draft == "remote")
+    editor.edit("local")
+    store.apply(.init(name: "title", value: .string("new remote")))
+    #expect(try editor.synchronize())
+    #expect(editor.baseline == "new remote")
+    #expect(editor.draft == "local")
+    let submission = Task { try await editor.submit() }
+    await rpc.waitForCall()
+    await rpc.fail()
+    do {
+        _ = try await submission.value
+        Issue.record("expected rejection")
+    } catch StateRPCError.rejected {}
+    #expect(editor.draft == "local")
+    #expect(editor.isDirty)
+    #expect(!editor.isSubmitting)
+    #expect(try editor.synchronize(discardEdits: true))
+    #expect(editor.draft == "new remote")
+}
