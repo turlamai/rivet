@@ -115,3 +115,54 @@ private actor StateRPC: RivetRPCClient {
     #expect(store.value(for: "first") == .int64(10))
     #expect(store.value(for: "second") == .int64(20))
 }
+
+@MainActor @Test func typedStateKeysDistinguishMissingAndInvalidValues() throws {
+    let store = RivetStateStore(client: StateRPC())
+    let count = RivetStateKey<Int64>.int64("count")
+    #expect(try store.value(for: count) == nil)
+    store.apply(.init(name: "count", value: .int64(12)))
+    #expect(try store.value(for: count) == 12)
+    store.apply(.init(name: "count", value: .string("invalid")))
+    do {
+        _ = try store.value(for: count)
+        Issue.record("incompatible value was accepted")
+    } catch let error as RivetStateCodecError {
+        #expect(error == .typeMismatch(name: "count", expected: "int64"))
+    }
+    let title = RivetStateKey<String>.string("title")
+    store.apply(.init(name: "title", value: .string("")))
+    #expect(try store.value(for: title) == "")
+}
+
+@MainActor @Test func typedWriteReturnsDecodedAuthoritativeValue() async throws {
+    let rpc = StateRPC()
+    let store = RivetStateStore(client: rpc)
+    let count = RivetStateKey<Int64>.int64("count")
+    let write = Task { try await store.set(count, value: 100) }
+    await rpc.waitForCall()
+    await rpc.reply(.int64(50))
+    #expect(try await write.value == 50)
+    #expect(try store.value(for: count) == 50)
+    let read = Task { try await store.refresh(count) }
+    await rpc.waitForCall()
+    await rpc.reply(.int64(42))
+    #expect(try await read.value == 42)
+}
+
+@MainActor @Test func customStateCodecSupportsApplicationTypes() throws {
+    struct Pair: Sendable, Equatable { let left: Int64; let right: Int64 }
+    let key = RivetStateKey<Pair>("pair", encode: {
+        .list([.int64($0.left), .int64($0.right)])
+    }, decode: {
+        guard case .list(let fields) = $0, fields.count == 2,
+              case .int64(let left) = fields[0],
+              case .int64(let right) = fields[1] else {
+            throw RivetStateCodecError.typeMismatch(name: "pair", expected: "pair")
+        }
+        return Pair(left: left, right: right)
+    })
+    let store = RivetStateStore(client: StateRPC())
+    let pair = Pair(left: 1, right: 2)
+    store.apply(.init(name: key.name, value: try key.encode(pair)))
+    #expect(try store.value(for: key) == pair)
+}
