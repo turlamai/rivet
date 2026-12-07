@@ -42,3 +42,27 @@ Observe `store.activities` or query `store.activity(for: "counter")` to show a r
 Use a main-actor `RivetStateEditor<Value>` for Equatable typed state when a native control needs a synchronous SwiftUI Binding but backend writes are asynchronous. Own it with the view model or StateObject, pass `editor.binding` to a TextField or Toggle, and call `try await editor.submit()` from an explicit Save action. Handle errors in the caller. Observe `isSubmitting` and `isDirty` to control buttons.
 
 Initialize with a known value or refresh the store and explicitly synchronize the editor. The editor does not automatically subscribe to store changes. Call `synchronize()` when appropriate to update the baseline without discarding a dirty draft, or `synchronize(discardEdits: true)` to replace it. `discard()` restores the last baseline. A successful submission adopts the latest cached backend value as baseline; edits made during the RPC remain intact. Concurrent submissions on the same editor are rejected. Failed submissions preserve the draft. This is explicit commit, not write-through per keystroke, automatic conflict resolution, or a remote compare-and-set operation.
+
+## Ordered host event delivery
+
+Retain one `RivetStateEventRelay` per live host session. Create the relay on the main actor before starting the transport. Forward the serial transport event callback directly rather than spawning a separate task for each event.
+
+```swift
+// Inside the host's main-actor setup, after constructing its backend:
+let store = RivetStateStore(client: backend.client)
+let relay = RivetStateEventRelay(store: store, capacity: 256) {
+    store.reset()
+    // Mark this session's state projection unavailable; reconnect and
+    // refresh the required state keys before enabling editing again.
+}
+
+// Retain store and relay in the session owner. Start the embedded backend
+// on its normal startup queue, using its existing event callback:
+try backend.start { name, value in
+    _ = relay.receive(eventName: name, value: value)
+}
+```
+
+The relay preserves serial callback order when delivering accepted events to the main actor. Its return value reports enqueue acceptance, not application delivery; unrelated events and invalid state events also return false. Continue routing non-state events to application logic through the host's existing event path. The bounded capacity counts queued events, not bytes or all in-flight RPC responses. An overflow invalidates the relay and calls the main-actor recovery handler once unless the host closes it first. Previously applied events are not rolled back.
+
+During teardown, close the relay on the main actor before resetting the projection and stopping the transport. Never reuse a closed or overflowed relay. To recover, create a new session/relay and load the required state again. The relay does not establish ordering between independently scheduled RPC continuations and event delivery, and it does not register with the transport automatically. Applications requiring atomic read/modify/write or cross-client revisions must implement those operations in the backend.
