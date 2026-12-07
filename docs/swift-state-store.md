@@ -32,3 +32,7 @@ Forward decoded transport events to `store.receive(eventName:value:)` on the mai
 Refresh initial state explicitly. Writes publish confirmed responses rather than optimistic values. A newer operation or state event for the same key supersedes a pending response. Different keys are independent. Superseded successful RPCs still return their own responses to their callers; the projection ignores them. This is local ordering protection, not a distributed revision or transaction protocol. Cancellation does not roll back backend side effects. Reset clears cached values and invalidates pending replies; disconnect old event sources before reusing a store for a new session, or construct a new store.
 
 The store is an optional native UI layer. Generated RPC accessors and RVT1 framing remain unchanged. See [protocol](protocol.md) for the backend schema and state event contract.
+
+## Local operation activity
+
+Observe `store.activities` or query `store.activity(for: "counter")` to show a refresh spinner or disable editing while a write is pending. The activity is the most recently started unfinished local operation for a key, not a count of all transport requests. A state event can supersede its reply without clearing activity. Older completions cannot clear a newer operation's indicator. Failure, cancellation (when the operation returns), and reset clear the corresponding current indicator. A reset does not cancel underlying RPCs. Keep application errors in the view model and handle thrown errors explicitly.
