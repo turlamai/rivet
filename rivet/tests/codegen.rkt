@@ -8,6 +8,7 @@
          racket/string
          (prefix-in keel: keel)
          "../../rivet-cli/codegen/type-graph.rkt"
+         "../../rivet-cli/codegen/swift.rkt"
          "../../rivet-cli/codegen.rkt"
          "../../rivet-cli/project.rkt"
          "../../rivet-cli/scaffold.rkt")
@@ -174,6 +175,27 @@ RKT
     (check-equal? (length (first schema)) 4)
     (check-equal? (length (second schema)) 1)
     (check-equal? (length (third schema)) 1)
+
+    ;; The opt-in UI surface reuses generated codecs without changing
+    ;; the default output consumed by released SwiftPM clients.
+    (define (render-swift state-keys?)
+      (parameterize ([current-records (fourth schema)]
+                     [current-enums (fifth schema)])
+        (generate-swift (first schema) (third schema) (second schema)
+                        (fourth schema) (fifth schema) '()
+                        "backend" "start" "Demo" "1.0.0" 1
+                        "dev.rivet.demo" "stable"
+                        #:state-keys? state-keys?)))
+    (define default-swift (render-swift #f))
+    (define ui-swift (render-swift #t))
+    (check-false (string-contains? default-swift "public enum RivetStates"))
+    (check-true (string-contains? ui-swift "#if canImport(RivetUI)"))
+    (check-true (string-contains? ui-swift "public enum RivetStates"))
+    (check-true (string-contains? ui-swift "public static let counter = RivetStateKey<Int64>(\"counter\""))
+    (check-true (string-contains? ui-swift "encode: { encode_Int64($0) }, decode: { try decode_Int64($0) }"))
+    (check-true (string-contains? ui-swift "public func get_counter()"))
+    (check-true (string-contains? ui-swift "public func set_counter("))
+
 
     ;; Release freshness gate (issue #245): a fresh regeneration matches the
     ;; tree; a hand-edited generated file or a stale version stamp is reported
