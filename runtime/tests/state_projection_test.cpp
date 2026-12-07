@@ -1,4 +1,4 @@
-#include "rivet/state_key.hpp"
+#include "rivet/state_editor.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -8,7 +8,67 @@ using rivet::StateProjection;
 using rivet::Value;
 using Activity = StateProjection::Activity;
 
+static void test_editor() {
+  StateProjection store;
+  auto key = rivet::primitive_state_key<std::int64_t>("count");
+  auto number = [](std::int64_t n) { return Value(n); };
+  rivet::StateEditor<std::int64_t> editor(store, key, 1);
+  assert(!editor.synchronize());
+  store.apply("count", number(2));
+  assert(editor.synchronize());
+  assert(editor.draft() == 2 && !editor.dirty());
+  editor.edit(10);
+  auto first = editor.begin_submit();
+  assert(std::get<std::int64_t>(first.payload.data) == 10);
+  assert(editor.submitting());
+  bool rejected = false;
+  try { (void)editor.begin_submit(); }
+  catch (std::logic_error const&) { rejected = true; }
+  assert(rejected);
+  editor.edit(20);
+  store.apply("count", number(8));
+  assert(!editor.synchronize());
+  assert(editor.complete(first.ticket, number(9)));
+  assert(editor.baseline() == 8 && editor.draft() == 20);
+  assert(editor.dirty() && !editor.submitting());
+  auto failed = editor.begin_submit();
+  assert(editor.fail(failed.ticket));
+  assert(editor.draft() == 20 && editor.dirty());
+  auto retry = editor.begin_submit();
+  assert(!editor.complete(failed.ticket, number(99)));
+  assert(!editor.fail(failed.ticket));
+  assert(editor.submitting());
+  assert(editor.complete(retry.ticket, number(19)));
+  assert(editor.draft() == 19 && editor.baseline() == 19);
+  assert(!editor.dirty() && !editor.submitting());
+  editor.edit(25);
+  store.apply("count", number(22));
+  assert(editor.synchronize());
+  assert(editor.baseline() == 22 && editor.draft() == 25);
+  editor.discard();
+  assert(editor.draft() == 22 && !editor.dirty());
+  auto stale = editor.begin_submit();
+  store.reset();
+  assert(editor.complete(stale.ticket, number(100)));
+  assert(!store.value("count") && editor.draft() == 22);
+  {
+    rivet::StateEditor<std::int64_t> scoped(store, key, 5);
+    auto abandoned = scoped.begin_submit();
+    assert(store.activity("count") == Activity::writing);
+    (void)abandoned;
+  }
+  assert(!store.activity("count"));
+  auto malformed = editor.begin_submit();
+  rejected = false;
+  try { (void)editor.complete(malformed.ticket, Value("wrong")); }
+  catch (std::invalid_argument const&) { rejected = true; }
+  assert(rejected && !editor.submitting());
+  assert(!store.activity("count"));
+  assert(editor.draft() == 22);
+}
+
 int main() {
+  test_editor();
   StateProjection store;
   auto number = [](std::int64_t n) { return Value(n); };
   auto count = [&] { return std::get<std::int64_t>(store.value("count").value().data); };
