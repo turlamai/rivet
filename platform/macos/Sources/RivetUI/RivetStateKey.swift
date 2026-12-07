@@ -1,3 +1,4 @@
+import Foundation
 import RivetRuntime
 
 /// A typed name and codec for a backend state declaration. The codec must
@@ -40,6 +41,59 @@ public extension RivetStateKey where Value == String {
                 throw RivetStateCodecError.typeMismatch(name: name, expected: "string")
             }
             return value
+        })
+    }
+}
+
+public extension RivetStateKey where Value == Bool {
+    static func bool(_ name: String) -> Self {
+        Self(name, encode: { .bool($0) }, decode: {
+            guard case .bool(let value) = $0 else {
+                throw RivetStateCodecError.typeMismatch(name: name, expected: "bool")
+            }
+            return value
+        })
+    }
+}
+
+public extension RivetStateKey where Value == Data {
+    static func bytes(_ name: String) -> Self {
+        Self(name, encode: { .bytes($0) }, decode: {
+            guard case .bytes(let value) = $0 else {
+                throw RivetStateCodecError.typeMismatch(name: name, expected: "bytes")
+            }
+            return value
+        })
+    }
+}
+
+public extension RivetStateKey where Value == RivetValue {
+    static func any(_ name: String) -> Self {
+        Self(name, encode: { $0 }, decode: { $0 })
+    }
+}
+
+public extension RivetStateKey {
+    /// Compose the value codec into a list codec for the same state name.
+    func list() -> RivetStateKey<[Value]> {
+        RivetStateKey<[Value]>(name, encode: { values in
+            .list(try values.map { try self.encode($0) })
+        }, decode: { raw in
+            guard case .list(let values) = raw else {
+                throw RivetStateCodecError.typeMismatch(name: self.name, expected: "list")
+            }
+            return try values.map { try self.decode($0) }
+        })
+    }
+
+    /// Compose an optional codec. Only RVT1 null represents absence.
+    func optional() -> RivetStateKey<Value?> {
+        RivetStateKey<Value?>(name, encode: { value in
+            guard let value else { return .null }
+            return try self.encode(value)
+        }, decode: { raw in
+            if case .null = raw { return nil }
+            return try self.decode(raw)
         })
     }
 }
