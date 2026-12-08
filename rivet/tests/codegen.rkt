@@ -196,7 +196,6 @@ RKT
     (check-true (string-contains? ui-swift "public func get_counter()"))
     (check-true (string-contains? ui-swift "public func set_counter("))
 
-
     ;; Exercise the same project-level switch used by the CLI and freshness gate.
     (define enabled-project
       (rivet-project project-root
