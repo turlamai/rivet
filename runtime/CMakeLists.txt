@@ -130,6 +130,17 @@ if(RIVET_BUILD_TESTS)
   add_test(NAME rivet_request_deadline_queue_test COMMAND rivet_request_deadline_queue_test)
   set_tests_properties(rivet_request_deadline_queue_test PROPERTIES TIMEOUT 30)
 
+  add_executable(rivet_state_event_inbox_test tests/state_event_inbox_test.cpp)
+  target_link_libraries(rivet_state_event_inbox_test PRIVATE rivet_protocol Threads::Threads)
+  rivet_enable_test_assertions(rivet_state_event_inbox_test)
+  add_test(NAME rivet_state_event_inbox_test COMMAND rivet_state_event_inbox_test)
+  set_tests_properties(rivet_state_event_inbox_test PROPERTIES TIMEOUT 30)
+
+  add_executable(rivet_state_projection_test tests/state_projection_test.cpp)
+  target_link_libraries(rivet_state_projection_test PRIVATE rivet_protocol)
+  rivet_enable_test_assertions(rivet_state_projection_test)
+  add_test(NAME rivet_state_projection_test COMMAND rivet_state_projection_test)
+
   add_executable(rivet_chart_batch_test tests/chart_batch_test.cpp)
   target_link_libraries(rivet_chart_batch_test PRIVATE rivet_protocol)
   target_compile_features(rivet_chart_batch_test PRIVATE cxx_std_17)

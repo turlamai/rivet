@@ -15,6 +15,8 @@
 #include "GeneratedBackend.hpp"
 #include "layout.hpp"
 #include "rpc_bridge.hpp"
+#include "state_scheduler.hpp"
+#include "rivet/state_key.hpp"
 #include "system_services.hpp"
 #include "activation_inbox.hpp"
 #include "theme.hpp"
@@ -38,6 +40,11 @@ struct AppState {
   // to validate and forward to typed Racket RPCs after backend readiness.
   rivet::system::ActivationInbox activations;
   std::int64_t count_value{0};
+  rivet::StateProjection projection;
+  std::shared_ptr<rivet::StateEventRelay> state_relay;
+  const rivet::StateKey<std::int64_t> counter_key =
+      rivet::primitive_state_key<std::int64_t>("counter");
+  bool state_stream_lost{false};
 
   void set_status(std::string const& text) {
     gtk_label_set_text(status, text.c_str());
@@ -57,15 +64,69 @@ void perform_orderly_shutdown();
 // One completion, flattened once, dispatched once: unpack() runs on the
 // backend reader thread, post_to_main moves the flattened result to the
 // GTK main loop, and the closure frees itself there (issue #247).
-void deliver_count_result(rivet_app::Result<std::int64_t> result) {
-  rivet_app::post_to_main(
-      [flat = rivet_app::unpack(std::move(result))]() mutable {
-        if (flat.ok) {
-          g_state.set_count(flat.value);
-        } else {
-          g_state.set_status("State error: " + flat.error);
+void render_counter() {
+  auto value = rivet::read_state(g_state.projection, g_state.counter_key);
+  if (value) g_state.set_count(*value);
+  gtk_widget_set_sensitive(GTK_WIDGET(g_state.increment),
+      value.has_value() && !g_state.state_stream_lost &&
+      !g_state.projection.activity("counter").has_value());
+}
+
+void lose_state_stream() {
+  g_state.state_stream_lost = true;
+  g_state.projection.reset();
+  g_state.set_status("State stream unavailable; restart the application");
+  gtk_widget_set_sensitive(GTK_WIDGET(g_state.increment), FALSE);
+}
+
+auto count_completion(rivet::StateProjection::Ticket ticket) {
+  return [ticket](rivet_app::Result<std::int64_t> result) {
+    rivet_app::post_to_main(
+        [ticket, flat = rivet_app::unpack(std::move(result))]() mutable {
+          if (g_state.shutting_down.load(std::memory_order_acquire) ||
+              g_state.state_stream_lost) return;
+          if (flat.ok) {
+            g_state.projection.complete(ticket, rivet::Value(flat.value));
+          } else {
+            g_state.projection.abandon(ticket);
+            g_state.set_status("State error: " + flat.error);
+          }
+          render_counter();
+        });
+  };
+}
+
+void attach_state_stream() {
+  auto scheduler = rivet::linux_runtime::state_scheduler(g_main_context_default());
+  g_state.state_relay = rivet::StateEventRelay::create(scheduler,
+      [](rivet::StateEventInbox::Batch batch) {
+        if (g_state.shutting_down.load(std::memory_order_acquire) ||
+            g_state.state_stream_lost) return;
+        if (batch.overflow) {
+          lose_state_stream();
+          return;
         }
-        gtk_widget_set_sensitive(GTK_WIDGET(g_state.increment), TRUE);
+        for (auto& change : batch.changes) {
+          if (change.name == "counter")
+            g_state.projection.apply(std::move(change.name), std::move(change.value));
+        }
+        try { render_counter(); }
+        catch (std::exception const&) { lose_state_stream(); }
+      });
+  std::weak_ptr<rivet::StateEventRelay> weak = g_state.state_relay;
+  g_state.backend->set_event_handler(
+      [weak, scheduler](std::string const& name, rivet::Value const& value) {
+        if (name != "$state") return;
+        if (auto relay = weak.lock()) {
+          auto receipt = relay->receive(name, value);
+          if (receipt == rivet::StateEventRelay::Receipt::schedule_failed) {
+            // The dispatcher may be shutting down; never touch GTK here.
+            (void)scheduler([] {
+              if (!g_state.shutting_down.load(std::memory_order_acquire))
+                lose_state_stream();
+            });
+          }
+        }
       });
 }
 
@@ -114,8 +175,20 @@ int on_backend_finished(gpointer) {
   }
 
   g_state.set_status("Embedded Racket CS is ready");
-  gtk_widget_set_sensitive(GTK_WIDGET(g_state.increment), TRUE);
-  (void)g_state.api->get_counter_async(deliver_count_result);
+  try {
+    attach_state_stream();
+    auto ticket = g_state.projection.begin("counter",
+        rivet::StateProjection::Activity::refreshing);
+    try {
+      (void)g_state.api->get_counter_async(count_completion(ticket));
+    } catch (...) {
+      g_state.projection.abandon(ticket);
+      throw;
+    }
+  } catch (std::exception const& e) {
+    lose_state_stream();
+    g_state.set_status("State error: " + std::string(e.what()));
+  }
   return G_SOURCE_REMOVE;
 }
 
@@ -159,12 +232,23 @@ void start_backend() {
 }
 
 void on_increment_clicked(GtkButton*, gpointer) {
-  if (g_state.api == nullptr) {
+  if (g_state.api == nullptr || g_state.state_stream_lost ||
+      g_state.projection.activity("counter").has_value()) return;
+  gtk_widget_set_sensitive(GTK_WIDGET(g_state.increment), FALSE);
+  if (g_state.count_value == INT64_MAX) {
+    g_state.set_status("Counter limit reached");
     return;
   }
-  gtk_widget_set_sensitive(GTK_WIDGET(g_state.increment), FALSE);
   auto const next = g_state.count_value + 1;
-  (void)g_state.api->set_counter_async(next, deliver_count_result);
+  auto ticket = g_state.projection.begin("counter",
+      rivet::StateProjection::Activity::writing);
+  try {
+    (void)g_state.api->set_counter_async(next, count_completion(ticket));
+  } catch (std::exception const& e) {
+    g_state.projection.abandon(ticket);
+    g_state.set_status("State error: " + std::string(e.what()));
+    render_counter();
+  }
 }
 
 void on_activate(GtkApplication* app, gpointer) {
@@ -218,8 +302,14 @@ void on_activate(GtkApplication* app, gpointer) {
   start_backend();
 }
 
-void on_shutdown(GApplication*, gpointer) {
+void on_shutdown(GApplication* application, gpointer) {
   g_state.shutting_down.store(true, std::memory_order_release);
+  // Only the GTK shutdown path owns the projection; the signal watcher
+  // stops the backend without accessing UI-owned state.
+  if (application != nullptr && g_state.state_relay) {
+    g_state.state_relay->close();
+    g_state.projection.reset();
+  }
   if (g_state.startup_thread.joinable()) {
     g_state.startup_thread.join();
   }
