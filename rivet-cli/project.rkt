@@ -27,6 +27,7 @@
          project-resources
          project-device-rpcs
          project-swift-state-keys?
+         project-cpp-state-keys?
          project-windows-icon
          project-macos-icon
          project-macos-localizations
@@ -213,6 +214,7 @@
                    (= (length v) (length (remove-duplicates v string-ci=?)))))
             "list of unique project-relative file or directory paths outside .git, .rivet, build, and dist")
   (optional 'swift-state-keys boolean? "boolean")
+  (optional 'cpp-state-keys boolean? "boolean")
   (optional 'device-rpcs
             (lambda (v)
               (and (list? v)
@@ -423,6 +425,12 @@
 
 (define (project-resources project)
   (project-ref project 'resources (lambda () '())))
+
+(define (project-cpp-state-keys? project)
+  (define value (project-ref project 'cpp-state-keys (lambda () #f)))
+  (unless (boolean? value)
+    (raise-argument-error 'project-cpp-state-keys? "boolean?" value))
+  value)
 
 (define (project-swift-state-keys? project)
   (define value (project-ref project 'swift-state-keys (lambda () #f)))
