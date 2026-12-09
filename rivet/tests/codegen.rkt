@@ -8,6 +8,7 @@
          racket/string
          (prefix-in keel: keel)
          "../../rivet-cli/codegen/type-graph.rkt"
+         "../../rivet-cli/codegen/swift.rkt"
          "../../rivet-cli/codegen.rkt"
          "../../rivet-cli/project.rkt"
          "../../rivet-cli/scaffold.rkt")
@@ -174,6 +175,50 @@ RKT
     (check-equal? (length (first schema)) 4)
     (check-equal? (length (second schema)) 1)
     (check-equal? (length (third schema)) 1)
+
+    ;; The opt-in UI surface reuses generated codecs without changing
+    ;; the default output consumed by released SwiftPM clients.
+    (define (render-swift state-keys?)
+      (parameterize ([current-records (fourth schema)]
+                     [current-enums (fifth schema)])
+        (generate-swift (first schema) (third schema) (second schema)
+                        (fourth schema) (fifth schema) '()
+                        "backend" "start" "Demo" "1.0.0" 1
+                        "dev.rivet.demo" "stable"
+                        #:state-keys? state-keys?)))
+    (define default-swift (render-swift #f))
+    (define ui-swift (render-swift #t))
+    (check-false (string-contains? default-swift "public enum RivetStates"))
+    (check-true (string-contains? ui-swift "#if canImport(RivetUI)"))
+    (check-true (string-contains? ui-swift "public enum RivetStates"))
+    (check-true (string-contains? ui-swift "public static let counter = RivetStateKey<Int64>(\"counter\""))
+    (check-true (string-contains? ui-swift "encode: { encode_Int64($0) }, decode: { try decode_Int64($0) }"))
+    (check-true (string-contains? ui-swift "public func get_counter()"))
+    (check-true (string-contains? ui-swift "public func set_counter("))
+
+    ;; Exercise the same project-level switch used by the CLI and freshness gate.
+    (define enabled-project
+      (rivet-project project-root
+                     (hash-set (rivet-project-config project) 'swift-state-keys #t)))
+    (define swift-output-path
+      (project-path project "macos-host" "Sources" "RivetHost" "GeneratedBackend.swift"))
+    (define original-swift-output (file->string swift-output-path))
+    (check-false (project-swift-state-keys? project))
+    (check-true (project-swift-state-keys? enabled-project))
+    (check-equal? (hash-ref (check-generated-clients enabled-project) 'stale)
+                  (list swift-output-path))
+    (void (generate-clients! enabled-project))
+    (check-true (string-contains? (file->string swift-output-path) "public enum RivetStates"))
+    (check-true (hash-ref (check-report->json (check-generated-clients enabled-project)) 'fresh?))
+    (check-equal? (hash-ref (check-generated-clients project) 'stale)
+                  (list swift-output-path))
+    (void (generate-clients! project))
+    (check-equal? (file->string swift-output-path) original-swift-output)
+    (define invalid-project
+      (rivet-project project-root
+                     (hash-set (rivet-project-config project) 'swift-state-keys "true")))
+    (check-exn exn:fail:contract?
+               (lambda () (project-swift-state-keys? invalid-project)))
 
     ;; Release freshness gate (issue #245): a fresh regeneration matches the
     ;; tree; a hand-edited generated file or a stale version stamp is reported

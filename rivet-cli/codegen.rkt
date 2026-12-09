@@ -88,7 +88,8 @@
                        (parameterize ([current-swift-codable-types codable-types])
                          (generate-swift rpcs events states records enums device-rpcs
                                          module-name entry-name display-name version build
-                                         identifier release-channel))))
+                                         identifier release-channel
+                                         #:state-keys? (project-swift-state-keys? project)))))
            '())
        (if (directory-exists? windows-host)
            (list (cons (project-path project "windows" "GeneratedBackend.hpp")

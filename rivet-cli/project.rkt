@@ -26,6 +26,7 @@
          project-file-associations
          project-resources
          project-device-rpcs
+         project-swift-state-keys?
          project-windows-icon
          project-macos-icon
          project-macos-localizations
@@ -211,6 +212,7 @@
                    (andmap safe-project-relative-path-string? v)
                    (= (length v) (length (remove-duplicates v string-ci=?)))))
             "list of unique project-relative file or directory paths outside .git, .rivet, build, and dist")
+  (optional 'swift-state-keys boolean? "boolean")
   (optional 'device-rpcs
             (lambda (v)
               (and (list? v)
@@ -421,6 +423,12 @@
 
 (define (project-resources project)
   (project-ref project 'resources (lambda () '())))
+
+(define (project-swift-state-keys? project)
+  (define value (project-ref project 'swift-state-keys (lambda () #f)))
+  (unless (boolean? value)
+    (raise-arguments-error 'project-swift-state-keys? "expected boolean" "value" value))
+  value)
 
 (define (project-device-rpcs project)
   (project-ref project 'device-rpcs (lambda () '())))
