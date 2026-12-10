@@ -263,6 +263,14 @@ jobs:
           raco rivet generate
           raco rivet generate --check
           grep -Fq 'state_key_access_state()' linux/GeneratedBackend.hpp
+          # The generated codecs and projection are header-only; run the
+          # real generated client without starting the embedded backend.
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -UNDEBUG \
+            -Ilinux -I"$GITHUB_WORKSPACE/platform/linux/runtime" \
+            -I"$GITHUB_WORKSPACE/runtime/include" \
+            "$GITHUB_WORKSPACE/rivet/tests/fixtures/cpp-state-key-smoke.cpp" \
+            -o "$root/state-key-smoke"
+          "$root/state-key-smoke"
           raco rivet build
           test -x .rivet/stage/RivetHost
           raco rivet package
