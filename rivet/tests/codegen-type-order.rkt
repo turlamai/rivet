@@ -66,6 +66,7 @@
                       ("std::optional<std::string>" "optional_string_state" "optional-string-state" "_Optional_String_")
                       ("std::vector<std::optional<std::string>>" "nested_list_state" "nested-list-state" "_List_Optional_String_")
                       ("std::optional<std::vector<std::int64_t>>" "optional_list_state" "optional-list-state" "_Optional_List_Int64_")
+                      ("AccessLevel" "access_state" "access-state" "AccessLevel")
                       ("MatrixUser" "current_user" "current-user" "MatrixUser")))])
         (define type (list-ref entry 0))
         (define native-name (list-ref entry 1))
