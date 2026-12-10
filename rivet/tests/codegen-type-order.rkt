@@ -75,7 +75,7 @@
          (string-contains?
           generated
           (format "inline rivet::StateKey<~a> state_key_~a() { return {\"~a\", detail::encode_~a, detail::decode_~a}; }"
-                  type native-name wire-name codec)))
+                  type native-name wire-name codec codec)))
         (check-before (regexp (regexp-quote (string-append "decode_" codec "(")))
                       (regexp (regexp-quote (string-append "state_key_" native-name "(")))
                       generated))))
