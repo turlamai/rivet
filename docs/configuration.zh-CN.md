@@ -79,6 +79,19 @@ Rivet 应用由项目根目录的 `rivet.rktd` 文件配置。
 
 每个名称都必须对应已声明的 RPC，并符合有界的 RivetDevice 路由语法。被选中的参数/结果类型必须与伴随设备兼容；`Any` 会被拒绝。代码生成会产出 Swift 请求类型、带类型的 `RivetDeviceClient` 方法、`RivetDeviceRouter.registerGeneratedBackend`，以及基于已认证 Android `RivetClient` 的 Kotlin `RivetDeviceAPI` 包装。Kotlin 包装只包含白名单中的方法；即使应用代码绕过生成的客户端，桌面网关仍是权威的作用域检查。导出的名称会进入 `rivet-schema.json`：删除一个是破坏性变更，增加一个是兼容变更。参见[带类型的设备通信](device-communication.md)。
 
+## 原生状态键生成
+
+- `cpp-state-keys` — 可选布尔值，默认为 `#f`。设为 `#t` 后，
+  Windows 和 Linux 生成的头文件会包含类型安全的
+  `rivet_app::state_key_<name>()` 工厂函数，复用 Schema 已有的编解码器。
+- `swift-state-keys` — 可选布尔值，默认为 `#f`。设为 `#t` 后，
+  Swift 目标导入当前 RivetUI 模块时可使用 `RivetStates` 类型安全状态键。
+  参见 [Swift 状态管理](swift-state-store.md)（英文）。
+
+将所需配置加入现有 `rivet.rktd` 哈希表并运行 `raco rivet generate`，
+提交生成的客户端文件；`raco rivet generate --check` 可校验生成结果。
+两项配置均要求运行时包含对应的状态 API，不改变通信协议，也不会自动订阅后端事件。
+
 ## macOS bundle 本地化
 
 如果应用内字符串已经跟随用户语言，在 `rivet.rktd` 中声明
