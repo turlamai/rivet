@@ -233,7 +233,7 @@ Every feed is verified against the key its `key_id` selects; there is no "any tr
 
 ## Application API
 
-Require `rivet/distribution`. `fetch-update-manifest` verifies before parsing, `select-update` applies channel/version/rollout/platform policy, and `download-update` enforces limits and hashes. On Linux, pass `(current-install-kind)` as `#:install-kind`. This
+Require `rivet/distribution`. `fetch-update-manifest` verifies before parsing, `select-update` applies channel/version/rollout/platform policy, and `download-update` delegates selected-artifact reception and integrity checks to Waybill 0.4.2 or newer, retaining Rivet's transport/response policy and publishing only after the response closes. Manifest and sidecar transport remain in Rivet. On Linux, pass `(current-install-kind)` as `#:install-kind`. This
 checks actual dpkg/rpm ownership of the executable instead of assuming that
 every binary under `/opt` or `/usr` was installed by the OS; portable
 applications copied to those directories remain portable. AppImage's runtime

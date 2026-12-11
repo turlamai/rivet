@@ -8,6 +8,8 @@
          racket/path
          racket/port
          racket/string
+         (only-in waybill verify-artifact! receive-artifact!
+                  exn:fail:waybill:transfer? exn:fail:waybill:transfer-reason)
          "crypto.rkt"
          "manifest.rkt"
          "version.rkt")
@@ -429,20 +431,46 @@
          item))
      (and artifact (update-candidate manifest artifact))]))
 
+;; Translate the shared integrity failures at Rivet's public boundary.
+;; Existing-file diagnostics retain the expected/actual fields; a streamed
+;; failure has no published file to inspect. Do not catch TLS, filesystem,
+;; callback or cancellation exceptions as integrity failures.
+(define (with-artifact-integrity-errors artifact thunk [path #f])
+  (with-handlers
+      ([exn:fail:waybill:transfer?
+        (lambda (e)
+          (case (exn:fail:waybill:transfer-reason e)
+            [(size-mismatch)
+             (if path
+                 (raise-arguments-error 'verify-update-artifact!
+                                        "download size does not match signed manifest"
+                                        "expected" (update-artifact-size artifact)
+                                        "actual" (file-size path))
+                 (raise-arguments-error 'verify-update-artifact!
+                                        "download size does not match signed manifest"
+                                        "expected" (update-artifact-size artifact)))]
+            [(digest-mismatch)
+             (if path
+                 (raise-arguments-error 'verify-update-artifact!
+                                        "download SHA-256 does not match signed manifest"
+                                        "expected" (update-artifact-sha256 artifact)
+                                        "actual" (string-downcase (sha256-file/hex path)))
+                 (raise-arguments-error 'verify-update-artifact!
+                                        "download SHA-256 does not match signed manifest"
+                                        "expected" (update-artifact-sha256 artifact)))]
+            [(byte-limit)
+             (error 'download-update "response exceeds permitted byte limit")]
+            [else (raise e)]))])
+    (thunk)))
+
 (define (verify-update-artifact! candidate path)
   (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected" (update-artifact-size artifact)
-                           "actual" (file-size path)))
-  (define actual (string-downcase (sha256-file/hex path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected" (update-artifact-sha256 artifact)
-                           "actual" actual))
-  path)
+  (with-artifact-integrity-errors
+   artifact
+   (lambda ()
+     (verify-artifact! path (update-artifact-size artifact)
+                       (update-artifact-sha256 artifact)))
+   path))
 
 (define (download-update config candidate destination
                          #:on-progress [on-progress void]
@@ -472,36 +500,41 @@
   (define maximum (updater-config-maximum-download-bytes config))
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
-  (make-parent-directory* destination)
-  (define temporary (path-add-extension destination #".partial"))
-  (when (file-exists? temporary) (delete-file temporary))
-  (call-with-partial-cleanup
-   temporary
-   (lambda ()
-     (call-with-update-response
-      'download-update (update-artifact-url artifact)
-      (lambda (status headers body-in)
-        (call-with-output-file temporary
-          #:exists 'truncate/replace
-          #:mode 'binary
-          (lambda (out)
-            ;; Bound the stream to the signed size, not merely the looser
-            ;; configured ceiling, so progress never exceeds 100% before a
-            ;; malformed response is rejected.
-            (copy-limited! body-in out (update-artifact-size artifact)
-                           #:who 'download-update
-                           #:on-progress on-progress
-                           #:progress-every
-                           (or configured-progress-every
-                               (max 1
-                                    (quotient
-                                     (update-artifact-size artifact)
-                                     100)))
-                           #:stall-seconds stall-timeout-seconds
-                           #:total-seconds total-timeout-seconds)))))
-     (verify-update-artifact! candidate temporary)
-     (rename-file-or-directory temporary destination #t)
-     destination)))
+  ;; Rivet still owns the existing transport and response policy. Delegate
+  ;; streaming, signed-size bound, digest and temporary-file cleanup to
+  ;; Waybill. Keep publication after the response port has closed, as before.
+  (define target (path->complete-path destination))
+  (make-parent-directory* target)
+  (define staging #f)
+  (dynamic-wind
+    void
+    (lambda ()
+      (parameterize-break #f
+        (set! staging (make-temporary-file "rivet-artifact-~a" 'directory
+                                          (path-only target))))
+      (define staged (build-path staging "artifact"))
+      (call-with-update-response
+       'download-update (update-artifact-url artifact)
+       (lambda (_status _headers body-in)
+         (with-artifact-integrity-errors
+          artifact
+          (lambda ()
+            (receive-artifact! body-in staged
+                               #:size (update-artifact-size artifact)
+                               #:sha256 (update-artifact-sha256 artifact)
+                               ;; The configured ceiling was checked above.
+                               #:maximum-bytes (update-artifact-size artifact)
+                               #:on-progress on-progress
+                               #:progress-every configured-progress-every
+                               #:stall-timeout-seconds stall-timeout-seconds
+                               #:total-timeout-seconds total-timeout-seconds)))))
+      (rename-file-or-directory staged target #t)
+      destination)
+    (lambda ()
+      (parameterize-break #f
+        (when (and staging (directory-exists? staging))
+          (delete-directory/files staging))))))
+
 
 (define (make-install-plan candidate downloaded-path
                            #:backup-path [backup-path #f]
