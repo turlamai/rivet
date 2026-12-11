@@ -726,7 +726,9 @@
       (define payload-file (build-path root "expected.bin"))
       (display-to-file "test" payload-file)
       (define digest (sha256-file/hex payload-file))
-      (define (exercise answer expected-failure)
+      (define (exercise answer expected-failure
+                        #:progress-hook [progress-hook void]
+                        #:total [total #f])
         (display-to-file "previous" dest #:exists 'replace)
         (define before (directory-list root))
         (define reports '())
@@ -740,9 +742,11 @@
            (define (run)
              (download-update windows-config candidate dest
                               #:progress-every 2
-                              #:on-progress (lambda (n) (set! reports (cons n reports)))
+                              #:on-progress (lambda (n)
+                                              (set! reports (cons n reports))
+                                              (progress-hook n))
                               #:stall-timeout-seconds 5
-                              #:total-timeout-seconds 10))
+                              #:total-timeout-seconds total))
            (cond
              [expected-failure
               (check-exn expected-failure run)
@@ -757,7 +761,19 @@
       (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\ntest" #f)
       (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\nbad" #rx"size does not match")
       (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\ntest!" #rx"permitted byte limit")
-      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\nfail" #rx"SHA-256 does not match"))
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\nfail" #rx"SHA-256 does not match")
+      ;; A non-success response or HTML error never enters the body adapter.
+      (exercise #"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\noops" #rx"failed: HTTP 503"
+                #:progress-hook (lambda (_) (error 'probe "unexpected progress")))
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: text/html\r\nConnection: close\r\n\r\ntest" #rx"HTML error page"
+                #:progress-hook (lambda (_) (error 'probe "unexpected progress")))
+      ;; A caller callback exception must survive cleanup unchanged.
+      (define callback-failure
+        (exn:fail "caller callback failed" (current-continuation-marks)))
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\ntest"
+                (lambda (e) (eq? e callback-failure))
+                #:total 10
+                #:progress-hook (lambda (n) (when (positive? n) (raise callback-failure)))))
     (lambda () (delete-directory/files root))))
 
 ;; A plain-text 503 must be rejected by status, before the body: the body
