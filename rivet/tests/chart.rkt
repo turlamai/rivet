@@ -168,3 +168,35 @@
   (define-values (samples first) (drain-values series))
   (check-equal? samples '((1 . 10)))
   (check-equal? first 0))
+
+(test-case "out-of-range samples cannot poison a live ring"
+  (define series (make-chart-series "wire-bounds" #:capacity 2))
+  (chart-series-append! series '((1 . 10) (2 . 20)))
+  (for ([sample (in-list (list (cons (expt 2 63) 0)
+                               (cons 4 (expt 2 63))
+                               (cons 4 (sub1 (- (expt 2 63))))))])
+    (check-exn exn:fail:contract?
+               (lambda () (chart-series-append! series (list '(3 . 30) sample))))
+    (check-equal? (chart-series-window series) '((1 . 10) (2 . 20)))
+    (check-equal? (chart-series-appended series) 2)
+    (check-equal? (chart-series-dropped series) 0))
+  (define-values (samples first) (drain-values series))
+  (check-equal? samples '((1 . 10) (2 . 20)))
+  (check-equal? first 0))
+
+(test-case "wire boundaries roundtrip without signed index truncation"
+  (define hi (sub1 (expt 2 63)))
+  (define lo (- (expt 2 63)))
+  (define idx (expt 2 63))
+  (define samples (list (cons 0 lo) (cons hi hi)))
+  (define-values (decoded first) (chart-batch-decode (chart-batch-encode samples idx)))
+  (check-equal? decoded samples)
+  (check-equal? first idx)
+  (define max-index (sub1 (expt 2 64)))
+  (check-equal? (chart-batch-first-index (chart-batch-encode '() max-index)) max-index)
+  (check-exn exn:fail:contract?
+             (lambda () (chart-batch-encode '((1 . 1)) max-index)))
+  (check-exn exn:fail:contract?
+             (lambda () (chart-batch-encode '() (add1 max-index))))
+  (check-exn exn:fail:contract?
+             (lambda () (chart-batch-encode (list (cons 0 (add1 hi)))))))

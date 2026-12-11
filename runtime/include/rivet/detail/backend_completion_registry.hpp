@@ -6,6 +6,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include "rivet/detail/pending_request_registry.hpp"
@@ -53,6 +54,37 @@ class BackendCompletionRegistry final {
     return pending_.mark_request_sent(id);
   }
 
+  using TimePoint = RequestDeadlineQueue::TimePoint;
+
+  bool arm_deadline(std::uint64_t id, TimePoint deadline) {
+    return pending_.arm_deadline(id, deadline);
+  }
+
+  std::optional<TimePoint> next_deadline() const {
+    return pending_.next_deadline();
+  }
+
+  // Claim expiry while the transport writer is serialized. Return a delivery
+  // closure so the caller can release the writer lock before resuming a
+  // future or invoking application code.
+  template <typename SendCancel>
+  auto claim_expired(TimePoint now, SendCancel&& send_cancel) {
+    auto expired = pending_.take_expired(
+        now, std::forward<SendCancel>(send_cancel));
+    return [expired = std::move(expired)]() mutable -> bool {
+      if (!expired) return false;
+      auto request = std::move(expired->payload);
+      expired.reset();
+      // Construct the exception inside a catch boundary, including allocation failure.
+      try {
+        throw std::runtime_error("Rivet RPC response timeout");
+      } catch (...) {
+        deliver_failure(request, std::current_exception());
+      }
+      return true;
+    };
+  }
+
   void resolve(std::uint64_t id, Value value) noexcept {
     auto pending = pending_.take(id);
     if (!pending.has_value()) {
@@ -82,47 +114,44 @@ class BackendCompletionRegistry final {
       return;
     }
 
-    if (pending->promise != nullptr) {
-      try {
-        pending->promise->set_exception(error);
-      } catch (...) {
-      }
-      return;
-    }
-
-    if (pending->completion) {
-      try {
-        pending->completion(Result{std::nullopt, error});
-      } catch (...) {
-        // Application completions are isolated from the transport loop.
-      }
-    }
+    deliver_failure(*pending, error);
   }
 
   void reject_all(std::exception_ptr error) noexcept {
     pending_.drain([&](Pending request) {
-      if (request.promise != nullptr) {
-        try {
-          request.promise->set_exception(error);
-        } catch (...) {
-        }
-      } else if (request.completion) {
-        try {
-          request.completion(Result{std::nullopt, error});
-        } catch (...) {
-          // Application completions must not interrupt shutdown.
-        }
-      }
+      deliver_failure(request, error);
     });
   }
 
   std::size_t size() const { return pending_.size(); }
 
  private:
+  static std::exception_ptr normalize_error(std::exception_ptr error) noexcept {
+    if (error) return error;
+    try {
+      throw std::runtime_error("Rivet request failed without an exception");
+    } catch (...) {
+      return std::current_exception();
+    }
+  }
+
   struct Pending {
     std::unique_ptr<std::promise<Value>> promise;
     CompletionHandler completion;
   };
+
+  static void deliver_failure(Pending& request, std::exception_ptr error) noexcept {
+    error = normalize_error(error);
+    try {
+      if (request.promise != nullptr) {
+        request.promise->set_exception(error);
+      } else if (request.completion) {
+        request.completion(Result{std::nullopt, error});
+      }
+    } catch (...) {
+      // Application completions are isolated from transport and shutdown.
+    }
+  }
 
   PendingRequestRegistry<Pending> pending_;
 };

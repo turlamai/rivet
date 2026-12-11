@@ -100,11 +100,76 @@ std::wstring ShellItemPath(IShellItem* item) {
   return path;
 }
 
-bool ShowDialog(IFileDialog* dialog, HWND owner) {
+// A private message-only window polls the one-shot token on the same STA
+// that owns Show(). Never dereference a COM interface on a worker thread.
+class DialogCancellationMonitor final {
+ public:
+  DialogCancellationMonitor(IFileDialog* dialog,
+                            FileDialogCancellation const& cancellation)
+      : dialog_(dialog), cancellation_(cancellation) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = &WndProc;
+    wc.hInstance = ::GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"RivetFileDialogCancellation";
+    if (!::RegisterClassW(&wc) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+      ThrowLastError("RegisterClassW");
+    }
+    window_ = ::CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0,
+                                HWND_MESSAGE, nullptr, wc.hInstance, this);
+    if (!window_) ThrowLastError("CreateWindowExW");
+    if (!::SetTimer(window_, 1, 50, nullptr)) {
+      auto const error = ::GetLastError();
+      ::DestroyWindow(window_);
+      throw std::system_error(static_cast<int>(error), std::system_category(), "SetTimer");
+    }
+  }
+
+  ~DialogCancellationMonitor() {
+    ::KillTimer(window_, 1);
+    ::DestroyWindow(window_);
+  }
+  DialogCancellationMonitor(DialogCancellationMonitor const&) = delete;
+  DialogCancellationMonitor& operator=(DialogCancellationMonitor const&) = delete;
+
+ private:
+  static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wparam,
+                                  LPARAM lparam) noexcept {
+    if (message == WM_NCCREATE) {
+      auto const* create = reinterpret_cast<CREATESTRUCTW const*>(lparam);
+      ::SetWindowLongPtrW(window, GWLP_USERDATA,
+                          reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    } else if (message == WM_TIMER && wparam == 1) {
+      auto* self = reinterpret_cast<DialogCancellationMonitor*>(
+          ::GetWindowLongPtrW(window, GWLP_USERDATA));
+      if (self && !self->closing_ && self->cancellation_.IsCancelled()) {
+        // Close may pump messages reentrantly. Do not reenter it.
+        self->closing_ = true;
+        HRESULT const result = self->dialog_->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
+        self->closing_ = false;
+        if (SUCCEEDED(result)) ::KillTimer(window, 1);
+      }
+      return 0;
+    }
+    return ::DefWindowProcW(window, message, wparam, lparam);
+  }
+
+  IFileDialog* dialog_;
+  FileDialogCancellation const& cancellation_;
+  HWND window_{};
+  bool closing_{false};
+};
+
+bool ShowDialog(IFileDialog* dialog, HWND owner,
+                FileDialogCancellation const* cancellation) {
+  if (cancellation && cancellation->IsCancelled()) return false;
+  std::optional<DialogCancellationMonitor> monitor;
+  if (cancellation) monitor.emplace(dialog, *cancellation);
+  if (cancellation && cancellation->IsCancelled()) return false;
+
   HRESULT result = dialog->Show(owner);
   if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;
   winrt::check_hresult(result);
-  return true;
+  return !cancellation || !cancellation->IsCancelled();
 }
 
 }  // namespace
@@ -641,10 +706,19 @@ LRESULT CALLBACK GlobalShortcuts::WndProc(HWND window, UINT message,
       auto const hotkey_id = static_cast<std::uint32_t>(wparam);
       for (auto const& entry : self->registered_) {
         if (entry.first == hotkey_id && self->handler_) {
-          self->handler_(entry.second,
-                         static_cast<std::uint64_t>(
-                             static_cast<unsigned long>(::GetMessageTime())),
-                         std::string());
+          // The callback may unregister the shortcut, replace itself, or
+          // destroy the controller. Copy everything before calling it and
+          // never access self or the registration vector afterwards.
+          try {
+            auto id = entry.second;
+            auto handler = self->handler_;
+            handler(id, static_cast<std::uint64_t>(
+                            static_cast<unsigned long>(::GetMessageTime())),
+                    std::string());
+          } catch (...) {
+            ::OutputDebugStringW(L"Rivet global shortcut callback failed\n");
+          }
+          return 0;
         }
       }
     }
@@ -682,11 +756,14 @@ bool GlobalShortcuts::Register(std::string const& shortcut_id,
   for (auto const& entry : registered_) {
     if (entry.second == shortcut_id) return false;
   }
+  // Allocate the bookkeeping entry before acquiring the OS registration.
+  // Allocation failure must not leave an untracked registered hotkey.
+  registered_.emplace_back(next_hotkey_id_, shortcut_id);
   if (::RegisterHotKey(window_, static_cast<int>(next_hotkey_id_), modifiers,
                        virtual_key) == 0) {
+    registered_.pop_back();
     return false;
   }
-  registered_.emplace_back(next_hotkey_id_, shortcut_id);
   ++next_hotkey_id_;
   return true;
 }
@@ -694,7 +771,9 @@ bool GlobalShortcuts::Register(std::string const& shortcut_id,
 bool GlobalShortcuts::Unregister(std::string const& shortcut_id) {
   for (auto entry = registered_.begin(); entry != registered_.end(); ++entry) {
     if (entry->second == shortcut_id) {
-      ::UnregisterHotKey(window_, static_cast<int>(entry->first));
+      if (::UnregisterHotKey(window_, static_cast<int>(entry->first)) == 0) {
+        return false;
+      }
       registered_.erase(entry);
       return true;
     }
@@ -863,6 +942,21 @@ void Clipboard::SetChangeHandler(ChangeHandler handler) {
 std::optional<std::vector<std::wstring>> FileDialogs::OpenFiles(
     HWND owner, std::wstring const& title, bool allow_multiple,
     bool select_folders, std::vector<FileDialogFilter> const& filters) {
+  return OpenFilesImpl(owner, title, allow_multiple, select_folders, filters, nullptr);
+}
+
+std::optional<std::vector<std::wstring>> FileDialogs::OpenFiles(
+    HWND owner, std::wstring const& title, bool allow_multiple,
+    bool select_folders, std::vector<FileDialogFilter> const& filters,
+    FileDialogCancellation const& cancellation) {
+  return OpenFilesImpl(owner, title, allow_multiple, select_folders, filters, &cancellation);
+}
+
+std::optional<std::vector<std::wstring>> FileDialogs::OpenFilesImpl(
+    HWND owner, std::wstring const& title, bool allow_multiple,
+    bool select_folders, std::vector<FileDialogFilter> const& filters,
+    FileDialogCancellation const* cancellation) {
+  if (cancellation && cancellation->IsCancelled()) return std::nullopt;
   auto dialog = MakeFileDialog<IFileOpenDialog>(CLSID_FileOpenDialog);
   FILEOPENDIALOGOPTIONS options{};
   winrt::check_hresult(dialog->GetOptions(&options));
@@ -881,7 +975,7 @@ std::optional<std::vector<std::wstring>> FileDialogs::OpenFiles(
     winrt::check_hresult(dialog->SetFileTypes(
         static_cast<UINT>(prepared.specs.size()), prepared.specs.data()));
   }
-  if (!ShowDialog(dialog.get(), owner)) return std::nullopt;
+  if (!ShowDialog(dialog.get(), owner, cancellation)) return std::nullopt;
 
   winrt::com_ptr<IShellItemArray> items;
   winrt::check_hresult(dialog->GetResults(items.put()));
@@ -901,6 +995,22 @@ std::optional<std::wstring> FileDialogs::SaveFile(
     HWND owner, std::wstring const& title,
     std::wstring const& suggested_name,
     std::vector<FileDialogFilter> const& filters) {
+  return SaveFileImpl(owner, title, suggested_name, filters, nullptr);
+}
+
+std::optional<std::wstring> FileDialogs::SaveFile(
+    HWND owner, std::wstring const& title,
+    std::wstring const& suggested_name,
+    std::vector<FileDialogFilter> const& filters,
+    FileDialogCancellation const& cancellation) {
+  return SaveFileImpl(owner, title, suggested_name, filters, &cancellation);
+}
+
+std::optional<std::wstring> FileDialogs::SaveFileImpl(
+    HWND owner, std::wstring const& title, std::wstring const& suggested_name,
+    std::vector<FileDialogFilter> const& filters,
+    FileDialogCancellation const* cancellation) {
+  if (cancellation && cancellation->IsCancelled()) return std::nullopt;
   auto dialog = MakeFileDialog<IFileSaveDialog>(CLSID_FileSaveDialog);
   FILEOPENDIALOGOPTIONS options{};
   winrt::check_hresult(dialog->GetOptions(&options));
@@ -926,7 +1036,7 @@ std::optional<std::wstring> FileDialogs::SaveFile(
       }
     }
   }
-  if (!ShowDialog(dialog.get(), owner)) return std::nullopt;
+  if (!ShowDialog(dialog.get(), owner, cancellation)) return std::nullopt;
 
   winrt::com_ptr<IShellItem> item;
   winrt::check_hresult(dialog->GetResult(item.put()));

@@ -1,5 +1,8 @@
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <future>
+#include <memory>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -44,7 +47,8 @@ std::string option_string(GVariant* options, char const* name) {
 
 class MockGlobalShortcutsPortal final {
  public:
-  MockGlobalShortcutsPortal() {
+  explicit MockGlobalShortcutsPortal(bool hold_create = false)
+      : hold_create_(hold_create) {
     std::promise<std::string> started;
     auto ready = started.get_future();
     thread_ = std::thread(
@@ -58,7 +62,10 @@ class MockGlobalShortcutsPortal final {
     }
   }
 
-  ~MockGlobalShortcutsPortal() {
+  ~MockGlobalShortcutsPortal() { stop(); }
+
+  void stop() {
+    if (!thread_.joinable()) return;
     g_main_context_invoke(
         context_,
         [](gpointer data) -> gboolean {
@@ -72,6 +79,9 @@ class MockGlobalShortcutsPortal final {
   MockGlobalShortcutsPortal(MockGlobalShortcutsPortal const&) = delete;
   MockGlobalShortcutsPortal& operator=(MockGlobalShortcutsPortal const&) =
       delete;
+
+  bool request_pending() const { return request_pending_.load(); }
+  bool request_closed() const { return request_closed_.load(); }
 
  private:
   static void return_error(GDBusMethodInvocation* invocation,
@@ -95,7 +105,14 @@ class MockGlobalShortcutsPortal final {
   static void method_called(GDBusConnection* connection, char const* sender,
                             char const*, char const* interface_name,
                             char const* method_name, GVariant* parameters,
-                            GDBusMethodInvocation* invocation, gpointer) {
+                            GDBusMethodInvocation* invocation, gpointer data) {
+    auto* self = static_cast<MockGlobalShortcutsPortal*>(data);
+    if (std::string(interface_name) == kRequestInterface &&
+        std::string(method_name) == "Close") {
+      self->request_closed_.store(true);
+      g_dbus_method_invocation_return_value(invocation, nullptr);
+      return;
+    }
     if (std::string(interface_name) == "org.freedesktop.portal.Session" &&
         std::string(method_name) == "Close") {
       g_dbus_method_invocation_return_value(invocation, nullptr);
@@ -123,6 +140,17 @@ class MockGlobalShortcutsPortal final {
       g_dbus_method_invocation_return_value(
           invocation, g_variant_new("(o)", request_path.c_str()));
 
+      if (self->hold_create_) {
+        static char const request_xml[] = R"XML(<node><interface name="org.freedesktop.portal.Request"><method name="Close"/></interface></node>)XML";
+        GDBusNodeInfo* info = g_dbus_node_info_new_for_xml(request_xml, nullptr);
+        static GDBusInterfaceVTable const request_vtable = {&method_called, nullptr, nullptr, {0}};
+        self->request_registration_ = g_dbus_connection_register_object(
+            connection, request_path.c_str(), info->interfaces[0], &request_vtable,
+            self, nullptr, nullptr);
+        g_dbus_node_info_unref(info);
+        self->request_pending_.store(self->request_registration_ != 0);
+        return;
+      }
       GVariantBuilder results;
       g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
       g_variant_builder_add(&results, "{sv}", "session_handle",
@@ -188,21 +216,34 @@ class MockGlobalShortcutsPortal final {
       emit_response(connection, sender, request_path,
                     g_variant_builder_end(&results));
 
-      GVariantBuilder activation_options;
-      g_variant_builder_init(&activation_options, G_VARIANT_TYPE_VARDICT);
-      g_variant_builder_add(&activation_options, "{sv}", "activation_token",
-                            g_variant_new_string("rivet-test-token"));
-      GError* error = nullptr;
+      auto emit_activation = [&](char const* session_path, char const* shortcut) {
+        GVariantBuilder activation_options;
+        g_variant_builder_init(&activation_options, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&activation_options, "{sv}", "activation_token",
+                              g_variant_new_string("rivet-test-token"));
+        GError* error = nullptr;
+        g_dbus_connection_emit_signal(
+            connection, sender, kPortalPath, kShortcutInterface, "Activated",
+            g_variant_new("(ost@a{sv})", session_path, shortcut,
+                          static_cast<guint64>(42),
+                          g_variant_builder_end(&activation_options)),
+            &error);
+        if (error) {
+          std::cerr << "mock activation failed: " << error->message << "\n";
+          g_error_free(error);
+        }
+      };
+      emit_activation(kSessionPath, "unknown-shortcut");
+      emit_activation("/org/freedesktop/portal/desktop/session/foreign", id.c_str());
+      emit_activation(kSessionPath, id.c_str());
+      emit_activation(kSessionPath, id.c_str());
+      GVariantBuilder closed_options;
+      g_variant_builder_init(&closed_options, G_VARIANT_TYPE_VARDICT);
       g_dbus_connection_emit_signal(
-          connection, sender, kPortalPath, kShortcutInterface, "Activated",
-          g_variant_new("(ost@a{sv})", kSessionPath, id.c_str(),
-                        static_cast<guint64>(42),
-                        g_variant_builder_end(&activation_options)),
-          &error);
-      if (error) {
-        std::cerr << "mock activation failed: " << error->message << "\n";
-        g_error_free(error);
-      }
+          connection, sender, kSessionPath, "org.freedesktop.portal.Session",
+          "Closed", g_variant_new("(@a{sv})", g_variant_builder_end(&closed_options)),
+          nullptr);
+      emit_activation(kSessionPath, id.c_str());
       return;
     }
 
@@ -302,12 +343,12 @@ class MockGlobalShortcutsPortal final {
                                            nullptr, {0}};
       portal_registration = g_dbus_connection_register_object(
           connection, kPortalPath, portal_info->interfaces[0], &vtable,
-          nullptr, nullptr, &error);
+          this, nullptr, &error);
       require(portal_registration != 0,
               "could not register mock shortcut portal");
       session_registration = g_dbus_connection_register_object(
           connection, kSessionPath, session_info->interfaces[0], &vtable,
-          nullptr, nullptr, &error);
+          this, nullptr, &error);
       require(session_registration != 0,
               "could not register mock shortcut session");
 
@@ -317,6 +358,9 @@ class MockGlobalShortcutsPortal final {
       started.set_value(exception.what());
     }
 
+    if (connection && request_registration_) {
+      g_dbus_connection_unregister_object(connection, request_registration_);
+    }
     if (connection && session_registration) {
       g_dbus_connection_unregister_object(connection, session_registration);
     }
@@ -325,12 +369,21 @@ class MockGlobalShortcutsPortal final {
     }
     if (portal_info) g_dbus_node_info_unref(portal_info);
     if (session_info) g_dbus_node_info_unref(session_info);
-    if (connection) g_object_unref(connection);
+    if (connection) {
+      // Explicitly close the bus connection so name loss is visible even
+      // if GLib retains an internal reference to the connection.
+      g_dbus_connection_close_sync(connection, nullptr, nullptr);
+      g_object_unref(connection);
+    }
     if (loop_) g_main_loop_unref(loop_);
     g_main_context_pop_thread_default(context_);
     if (context_) g_main_context_unref(context_);
   }
 
+  bool hold_create_ = false;
+  std::atomic<bool> request_pending_{false};
+  std::atomic<bool> request_closed_{false};
+  guint request_registration_ = 0;
   std::thread thread_;
   GMainContext* context_ = nullptr;
   GMainLoop* loop_ = nullptr;
@@ -345,8 +398,44 @@ gboolean timeout_loop(gpointer data) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   try {
+    if (argc > 1) {
+      std::string const mode = argv[1];
+      require(mode == "--pending-cancel" || mode == "--owner-loss", "unknown test mode");
+      MockGlobalShortcutsPortal portal(true);
+      int completions = 0;
+      auto completion_status = rivet::system::GlobalShortcutBindStatus::bound;
+      auto shortcuts = std::make_unique<rivet::system::GlobalShortcuts>();
+      shortcuts->bind({{"toggle", "Toggle window", "ALT+space"}}, {},
+                      [&](auto result) {
+                        ++completions;
+                        completion_status = result.status;
+                      });
+      auto pump_until = [](auto predicate) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!predicate() && std::chrono::steady_clock::now() < deadline) {
+          while (g_main_context_iteration(nullptr, FALSE)) {}
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return predicate();
+      };
+      require(pump_until([&] { return portal.request_pending(); }), "pending request not observed");
+      if (mode == "--owner-loss") {
+        portal.stop();
+        require(pump_until([&] { return completions != 0; }), "owner loss did not complete pending bind");
+        require(completions == 1 && completion_status == rivet::system::GlobalShortcutBindStatus::failed,
+                "owner loss must fail pending bind exactly once");
+        shortcuts.reset();
+        while (g_main_context_iteration(nullptr, FALSE)) {}
+        require(completions == 1, "late completion after owner loss");
+      } else {
+        shortcuts.reset();
+        require(pump_until([&] { return portal.request_closed(); }), "remote Request.Close not observed");
+        require(completions == 0, "destroyed controller delivered completion");
+      }
+      return 0;
+    }
     MockGlobalShortcutsPortal portal;
     auto const support = rivet::system::GlobalShortcuts::support();
     require(support.available, "mock GlobalShortcuts portal was not detected");
@@ -354,7 +443,8 @@ int main() {
             "mock GlobalShortcuts portal version was not preserved");
 
     bool bound = false;
-    bool activated = false;
+    int activations = 0;
+    bool replacement_called = false;
     bool timed_out = false;
     std::string callback_error;
     GMainLoop* loop = g_main_loop_new(nullptr, FALSE);
@@ -362,8 +452,8 @@ int main() {
     guint const timeout = g_timeout_add_seconds(5, &timeout_loop,
                                                 &timeout_state);
     {
-      rivet::system::GlobalShortcuts shortcuts;
-      shortcuts.set_activation_handler(
+      auto shortcuts = std::make_unique<rivet::system::GlobalShortcuts>();
+      shortcuts->set_activation_handler(
           [&](std::string const& id, std::uint64_t timestamp,
               std::string const& token) {
             if (id != "toggle") {
@@ -373,10 +463,20 @@ int main() {
             } else if (token != "rivet-test-token") {
               callback_error = "activation token was not preserved";
             }
-            activated = true;
-            if (bound || !callback_error.empty()) g_main_loop_quit(loop);
+            ++activations;
+            shortcuts->set_activation_handler(
+                [&](std::string const& next_id, std::uint64_t, std::string const&) {
+                  if (next_id != "toggle") callback_error = "wrong replacement id";
+                  if (replacement_called) callback_error = "activation after session closed";
+                  replacement_called = true;
+                  ++activations;
+                  // The initial callback has replaced itself; the next event
+                  // must reach the replacement. Keep pumping for Closed and
+                  // a subsequent activation, which must be ignored.
+                });
+            throw std::runtime_error("intentional activation exception");
           });
-      shortcuts.bind(
+      shortcuts->bind(
           {{"toggle", "Show or hide the window", "ALT+space"}}, {},
           [&](rivet::system::GlobalShortcutBindResult result) {
             if (result.status !=
@@ -392,16 +492,22 @@ int main() {
                   "portal trigger description was not preserved";
             }
             bound = true;
-            if (activated || !callback_error.empty()) g_main_loop_quit(loop);
+            if (!callback_error.empty()) g_main_loop_quit(loop);
           });
+      guint const settle = g_timeout_add(1000, [](gpointer data) -> gboolean {
+        g_main_loop_quit(static_cast<GMainLoop*>(data));
+        return G_SOURCE_REMOVE;
+      }, loop);
       g_main_loop_run(loop);
+      // If an early failure quit the loop, remove the still-pending timer.
+      if (g_main_context_find_source_by_id(nullptr, settle)) g_source_remove(settle);
     }
     if (!timed_out) g_source_remove(timeout);
     g_main_loop_unref(loop);
     require(!timed_out, "timed out waiting for portal callbacks");
     require(callback_error.empty(), callback_error.c_str());
-    require(bound && activated,
-            "portal binding and activation did not both complete");
+    require(bound && replacement_called && activations == 2,
+            "expected two valid activations before session closure");
     std::cout << "Rivet GlobalShortcuts portal checks passed\n";
     return 0;
   } catch (std::exception const& error) {

@@ -5,6 +5,8 @@
 #include "system_services.hpp"
 #include "activation_inbox.hpp"
 #include "winui_window.hpp"
+#include "rivet/state_key.hpp"
+#include "rivet/state_event_relay.hpp"
 
 namespace winrt::RivetHost::implementation {
 
@@ -39,12 +41,21 @@ struct MainWindow : MainWindowT<MainWindow> {
  private:
   winrt::fire_and_forget InitializeBackendAsync();
   void IncrementAsync();
+  void AttachStateStream();
+  void RenderCounter();
+  void LoseStateStream();
+  void RequestCounter(std::optional<std::int64_t> next);
   void SetReadyUi();
   void SetErrorUi(std::string const& message);
 
   std::shared_ptr<rivet::windows::Backend> backend_;
   rivet::system::ActivationInbox activations_;
-  std::atomic<std::int64_t> count_{0};
+  rivet::StateProjection projection_;
+  const rivet::StateKey<std::int64_t> counter_key_ =
+      rivet::primitive_state_key<std::int64_t>("counter");
+  std::shared_ptr<rivet::StateEventRelay> state_relay_;
+  bool closed_{false};
+  bool state_stream_lost_{false};
 };
 
 }  // namespace winrt::RivetHost::implementation

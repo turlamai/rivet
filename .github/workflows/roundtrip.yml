@@ -53,6 +53,8 @@ jobs:
           cmake --build "$native_build" --config Release
           ctest --test-dir "$native_build" -C Release --output-on-failure
           dbus-run-session -- "$native_build/RivetGlobalShortcutsTest"
+          timeout 15s dbus-run-session -- "$native_build/RivetGlobalShortcutsTest" --pending-cancel
+          timeout 15s dbus-run-session -- "$native_build/RivetGlobalShortcutsTest" --owner-loss
           cp "$native_build/RivetIntegration" "$stage/RivetIntegration"
           chmod +x "$stage/RivetIntegration"
 
@@ -159,6 +161,9 @@ jobs:
             echo "headless Wayland compositor did not become ready" >&2
             exit 1
           }
+          # Exercise clipboard lifecycle on an isolated compositor before
+          # the application smoke test. No real desktop clipboard is touched.
+          timeout 30s "$RIVET_LINUX_ROUNDTRIP_STAGE/RivetIntegration" --clipboard-probe
           raco rivet package
           raco rivet verify
           test -x dist/Smoke-linux-x64/RivetHost
@@ -379,6 +384,9 @@ jobs:
             "-DRIVET_RACKET_INCLUDE=$include" `
             "-DRIVET_RACKET_IMPORT_LIB=$importLib"
           cmake --build $nativeBuild --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Windows integration build failed' }
+          ctest --test-dir $nativeBuild -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Windows system services tests failed' }
 
           $integrationExe = Join-Path $nativeBuild 'Release\RivetIntegration.exe'
           if (-not (Test-Path $integrationExe)) { throw 'integration executable was not produced' }

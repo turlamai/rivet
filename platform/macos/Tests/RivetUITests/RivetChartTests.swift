@@ -123,3 +123,36 @@ import Testing
     #expect(RivetChartView.formatDuration(1500).hasSuffix("µs"))
     #expect(RivetChartView.formatDuration(2_500_000_000) == "2.50s")
 }
+
+@Test func rejectedBatchPreservesWindowAndWatermark() {
+    var model = RivetChartSeriesModel(capacity: 2)
+    _ = model.apply(.init(firstIndex: 0, samples: [
+        .init(tsNs: 1, value: 10), .init(tsNs: 2, value: 20),
+    ]))
+    let before = model
+    #expect(model.apply(.init(firstIndex: 2, samples: [
+        .init(tsNs: 3, value: 30), .init(tsNs: 3, value: 40),
+    ])) == .gap)
+    #expect(model == before)
+    #expect(model.apply(.init(firstIndex: UInt64.max, samples: [
+        .init(tsNs: 3, value: 30),
+    ])) == .gap)
+    #expect(model == before)
+    #expect(model.apply(.init(firstIndex: 2, samples: [
+        .init(tsNs: 3, value: 30),
+    ])) == .appended)
+    #expect(model.watermark == 3)
+}
+
+@Test func chartRenderingArithmeticHandlesIntegerExtremes() {
+    #expect(RivetChartView.integerDistance(Int64.max, from: Int64.max - 1) == 1)
+    #expect(RivetChartView.integerDistance(Int64.min, from: Int64.max) < 0)
+    #expect(RivetChartView.integerDistance(Int64.max, from: Int64.min) > Double(Int64.max))
+    #expect(RivetChartView.integerTick(Double(Int64.max)) == nil)
+    #expect(RivetChartView.integerTick(Double(Int64.min)) == Int64.min)
+    #expect(RivetChartView.integerTick(.infinity) == nil)
+    #expect(RivetChartView.gridTicks(lower: 0, upper: 10, step: 5) == [0, 5, 10])
+    #expect(RivetChartView.gridTicks(lower: Double(Int64.max), upper: Double(Int64.max), step: 1).count <= 1)
+    #expect(RivetChartView.gridTicks(lower: 0, upper: 1000, step: 1).count == 128)
+    #expect(RivetChartView.gridTicks(lower: 0, upper: 1, step: 0).isEmpty)
+}

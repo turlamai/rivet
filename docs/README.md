@@ -50,6 +50,7 @@ normative definition.
 ## Native platform integration / 原生平台集成
 
 - [System services](system-services.md) · [中文](system-services.zh-CN.md)
+- [Swift observable state management](swift-state-store.md)
 - [Windows host integration](windows-native-window.md)
 - [Linux display policy](linux-display.md)
 - [Real-time chart series](chart-series.md) · [中文](chart-series.zh-CN.md)

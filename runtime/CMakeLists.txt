@@ -30,6 +30,7 @@ option(RIVET_BUILD_FUZZERS "Build Rivet native protocol fuzz targets" OFF)
 
 if(RIVET_BUILD_TESTS)
   enable_testing()
+  find_package(Threads REQUIRED)
 
   # The native tests intentionally use C assertions. CMake's Release flags
   # define NDEBUG by default, which would otherwise turn those checks into
@@ -110,16 +111,35 @@ if(RIVET_BUILD_TESTS)
   add_test(NAME rivet_request_id_allocator_test COMMAND rivet_request_id_allocator_test)
 
   add_executable(rivet_pending_request_registry_test tests/pending_request_registry_test.cpp)
-  target_link_libraries(rivet_pending_request_registry_test PRIVATE rivet_protocol)
+  target_link_libraries(rivet_pending_request_registry_test PRIVATE rivet_protocol Threads::Threads)
   target_compile_features(rivet_pending_request_registry_test PRIVATE cxx_std_17)
   rivet_enable_test_assertions(rivet_pending_request_registry_test)
   add_test(NAME rivet_pending_request_registry_test COMMAND rivet_pending_request_registry_test)
+  set_tests_properties(rivet_pending_request_registry_test PROPERTIES TIMEOUT 30)
 
   add_executable(rivet_backend_completion_registry_test tests/backend_completion_registry_test.cpp)
   target_link_libraries(rivet_backend_completion_registry_test PRIVATE rivet_protocol)
   target_compile_features(rivet_backend_completion_registry_test PRIVATE cxx_std_17)
   rivet_enable_test_assertions(rivet_backend_completion_registry_test)
   add_test(NAME rivet_backend_completion_registry_test COMMAND rivet_backend_completion_registry_test)
+
+  add_executable(rivet_request_deadline_queue_test tests/request_deadline_queue_test.cpp)
+  target_link_libraries(rivet_request_deadline_queue_test PRIVATE rivet_protocol)
+  target_compile_features(rivet_request_deadline_queue_test PRIVATE cxx_std_17)
+  rivet_enable_test_assertions(rivet_request_deadline_queue_test)
+  add_test(NAME rivet_request_deadline_queue_test COMMAND rivet_request_deadline_queue_test)
+  set_tests_properties(rivet_request_deadline_queue_test PROPERTIES TIMEOUT 30)
+
+  add_executable(rivet_state_event_inbox_test tests/state_event_inbox_test.cpp)
+  target_link_libraries(rivet_state_event_inbox_test PRIVATE rivet_protocol Threads::Threads)
+  rivet_enable_test_assertions(rivet_state_event_inbox_test)
+  add_test(NAME rivet_state_event_inbox_test COMMAND rivet_state_event_inbox_test)
+  set_tests_properties(rivet_state_event_inbox_test PROPERTIES TIMEOUT 30)
+
+  add_executable(rivet_state_projection_test tests/state_projection_test.cpp)
+  target_link_libraries(rivet_state_projection_test PRIVATE rivet_protocol)
+  rivet_enable_test_assertions(rivet_state_projection_test)
+  add_test(NAME rivet_state_projection_test COMMAND rivet_state_projection_test)
 
   add_executable(rivet_chart_batch_test tests/chart_batch_test.cpp)
   target_link_libraries(rivet_chart_batch_test PRIVATE rivet_protocol)

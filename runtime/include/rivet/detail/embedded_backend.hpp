@@ -18,6 +18,8 @@
 // compile embedded_backend.cpp; the Windows and Linux platform builds do.
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -52,11 +54,32 @@ struct EmbeddedRuntimeConfig {
   std::wstring dll_dir;
   std::size_t max_pending_requests{1024};
   DiagnosticSink diagnostic_sink{default_diagnostic_sink()};
+  // Optional default response deadline, measured after successful write.
+  std::optional<std::chrono::milliseconds> response_timeout;
+};
+
+class RPCResponseTimeout : public std::runtime_error {
+ public:
+  RPCResponseTimeout() : std::runtime_error("Rivet RPC response deadline elapsed") {}
 };
 
 struct PendingCall {
   std::uint64_t id{};
   std::future<Value> result;
+
+  // Caller-side wait only; the independent runtime deadline still applies.
+  // Wait for a response without blocking indefinitely on the future itself.
+  // On expiry the caller still owns the PendingCall and may cancel it; this
+  // does not silently abandon a live remote operation.
+  Value get_for(std::chrono::milliseconds timeout) {
+    if (timeout <= std::chrono::milliseconds::zero()) {
+      throw std::invalid_argument("Rivet RPC response timeout must be positive");
+    }
+    if (result.wait_for(timeout) != std::future_status::ready) {
+      throw RPCResponseTimeout();
+    }
+    return result.get();
+  }
 };
 
 struct CallResult {
@@ -100,9 +123,10 @@ using EmbeddedChannelFactory = std::function<EmbeddedChannel()>;
 //   * one reader thread resolves native futures and receives RPC completions.
 //   * completion handlers are not UI-thread-affine: normal replies run them on
 //     the reader thread, while immediate submission/shutdown failures can run
-//     them on the initiating/shutdown thread. Always dispatch before touching
+//     them on the initiating/shutdown thread or deadline worker. Always dispatch before touching
 //     UI objects.
 //   * event handlers run on the reader thread and require the same UI dispatch.
+//   * handlers must not call stop() or destroy the backend from a worker thread.
 //   * completion/event handler exceptions are isolated from the transport loop.
 //   * no Racket value crosses either native thread boundary.
 class EmbeddedBackendCore {
@@ -128,6 +152,12 @@ class EmbeddedBackendCore {
                               Value::List arguments,
                               CompletionHandler completion);
 
+  PendingCall request_for(std::string rpc_name, Value::List arguments,
+                          std::chrono::milliseconds timeout);
+  std::uint64_t request_async_for(std::string rpc_name, Value::List arguments,
+                                  std::chrono::milliseconds timeout,
+                                  CompletionHandler completion);
+
   void cancel(std::uint64_t request_id);
   void set_event_handler(EventHandler handler);
 
@@ -139,11 +169,19 @@ class EmbeddedBackendCore {
                        std::string message = {},
                        std::optional<std::uint64_t> request_id = std::nullopt)
       noexcept;
+  PendingCall request_impl(std::string rpc_name, Value::List arguments,
+                           std::optional<std::chrono::milliseconds> timeout);
+  std::uint64_t request_async_impl(std::string rpc_name, Value::List arguments,
+                                   CompletionHandler completion,
+                                   std::optional<std::chrono::milliseconds> timeout);
   void submit_request(std::uint64_t id,
                       std::string rpc_name,
-                      Value::List arguments);
+                      Value::List arguments,
+                      std::optional<std::chrono::milliseconds> timeout);
   void racket_main(std::unique_ptr<ServerEndpoints> server) noexcept;
   void reader_main() noexcept;
+  void deadline_main() noexcept;
+  void wake_deadlines();
   void accept_hello(Frame const& frame);
   void deliver_event(Value value) noexcept;
   void set_ready_exception(std::exception_ptr error) noexcept;
@@ -158,6 +196,9 @@ class EmbeddedBackendCore {
   std::unique_ptr<Transport> transport_;
   std::thread racket_thread_;
   std::thread reader_thread_;
+  std::thread deadline_thread_;
+  std::mutex deadline_mutex_;
+  std::condition_variable deadline_cv_;
   BackendCompletionRegistry<Value, CallResult, CompletionHandler> completions_;
   EventHandler event_handler_;
   std::atomic<bool> running_{false};

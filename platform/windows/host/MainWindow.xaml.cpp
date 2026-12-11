@@ -4,6 +4,7 @@
 #include "MainWindow.g.cpp"
 #endif
 #include "GeneratedBackend.hpp"
+#include "state_scheduler.hpp"
 
 #include <cstdint>
 #include <stdexcept>
@@ -78,7 +79,12 @@ MainWindow::MainWindow(std::vector<std::wstring> initial_activations) {
   // into the same orderly backend stop. The console-control callback runs
   // on its own thread, so it only touches the thread-safe stop() — never
   // XAML state.
-  Closed([this](auto const&, auto const&) { StopBackendOrderly(); });
+  Closed([this](auto const&, auto const&) {
+    closed_ = true;
+    if (state_relay_) state_relay_->close();
+    projection_.reset();
+    StopBackendOrderly();
+  });
   try {
     rivet::system::InstallShutdownHook([this] { StopBackendOrderly(); });
   } catch (std::exception const&) {
@@ -105,46 +111,22 @@ winrt::fire_and_forget MainWindow::InitializeBackendAsync() {
     co_await winrt::resume_background();
     backend->start();
 
-    dispatcher.TryEnqueue([weak, backend = std::move(backend)]() mutable {
-      if (auto window = weak.get()) {
-        window->backend_ = std::move(backend);
+    if (!dispatcher.TryEnqueue([weak, backend] {
+      if (auto window = weak.get(); window && !window->closed_) {
+        std::atomic_store(&window->backend_, backend);
         try {
-          rivet_app::API api(*window->backend_);
-          auto const callbackDispatcher = window->DispatcherQueue();
-          auto const callbackWeak = window->get_weak();
-          (void)api.get_counter_async(
-              [callbackDispatcher, callbackWeak](rivet_app::Result<std::int64_t> result) {
-                try {
-                  auto const initial = result.get();
-                  callbackDispatcher.TryEnqueue([callbackWeak, initial] {
-                    if (auto current = callbackWeak.get()) {
-                      current->count_.store(initial, std::memory_order_relaxed);
-                      std::wstring text = L"Count: ";
-                      text += std::to_wstring(initial);
-                      current->CountText().Text(winrt::hstring(text));
-                      current->SetReadyUi();
-                    }
-                  });
-                } catch (std::exception const& e) {
-                  auto message = std::string(e.what());
-                  callbackDispatcher.TryEnqueue(
-                      [callbackWeak, message = std::move(message)] {
-                        if (auto current = callbackWeak.get()) {
-                          current->SetErrorUi(message);
-                        }
-                      });
-                }
-              });
+          window->AttachStateStream();
+          window->RequestCounter(std::nullopt);
         } catch (std::exception const& e) {
+          window->LoseStateStream();
           window->SetErrorUi(e.what());
         }
       } else {
-        // Never destroy the last Backend reference on its own reader thread.
-        std::thread([backend = std::move(backend)]() mutable {
-          backend->stop();
-        }).detach();
+        std::thread([backend] { backend->stop(); }).detach();
       }
-    });
+    })) {
+      backend->stop();
+    }
   } catch (std::exception const& e) {
     auto message = std::string(e.what());
     dispatcher.TryEnqueue([weak, message = std::move(message)] {
@@ -161,54 +143,131 @@ void MainWindow::Increment_Click(
   IncrementAsync();
 }
 
+void MainWindow::AttachStateStream() {
+  auto schedule = rivet::windows::state_scheduler(DispatcherQueue());
+  auto weak = get_weak();
+  state_relay_ = rivet::StateEventRelay::create(schedule,
+      [weak](rivet::StateEventInbox::Batch batch) {
+        if (auto window = weak.get(); window && !window->closed_ &&
+            !window->state_stream_lost_) {
+          if (batch.overflow) {
+            window->LoseStateStream();
+            return;
+          }
+          try {
+            for (auto& change : batch.changes) {
+              if (change.name == "counter")
+                window->projection_.apply(std::move(change.name),
+                                          std::move(change.value));
+            }
+            window->RenderCounter();
+          } catch (std::exception const&) {
+            window->LoseStateStream();
+          }
+        }
+      });
+  std::weak_ptr<rivet::StateEventRelay> relay = state_relay_;
+  auto backend = std::atomic_load(&backend_);
+  backend->set_event_handler(
+      [relay, schedule, weak](std::string const& name, rivet::Value const& value) {
+        if (name != "$state") return;
+        if (auto current = relay.lock()) {
+          if (current->receive(name, value) ==
+              rivet::StateEventRelay::Receipt::schedule_failed) {
+            (void)schedule([weak] {
+              if (auto window = weak.get(); window && !window->closed_)
+                window->LoseStateStream();
+            });
+          }
+        }
+      });
+}
+
+void MainWindow::LoseStateStream() {
+  state_stream_lost_ = true;
+  if (state_relay_) state_relay_->close();
+  projection_.reset();
+  SetErrorUi("State stream unavailable; restart the application");
+  IncrementButton().IsEnabled(false);
+}
+
+void MainWindow::RenderCounter() {
+  auto value = rivet::read_state(projection_, counter_key_);
+  if (value) {
+    std::wstring text = L"Count: ";
+    text += std::to_wstring(*value);
+    CountText().Text(winrt::hstring(text));
+  }
+  IncrementButton().IsEnabled(value.has_value() && !state_stream_lost_ &&
+      !projection_.activity("counter").has_value());
+}
+
 void MainWindow::IncrementAsync() {
-  auto const dispatcher = DispatcherQueue();
-  auto const weak = get_weak();
-  auto backend = backend_;
-  if (backend == nullptr || !backend->running()) {
+  if (closed_ || state_stream_lost_ ||
+      projection_.activity("counter").has_value()) return;
+  auto value = rivet::read_state(projection_, counter_key_);
+  if (!value) return;
+  if (*value == INT64_MAX) {
+    SetErrorUi("Counter limit reached");
+    IncrementButton().IsEnabled(false);
+    return;
+  }
+  RequestCounter(*value + 1);
+}
+
+void MainWindow::RequestCounter(std::optional<std::int64_t> next) {
+  auto backend = std::atomic_load(&backend_);
+  if (!backend || !backend->running()) {
     SetErrorUi("Racket backend is not running");
     return;
   }
-
-  auto const next = count_.load(std::memory_order_relaxed) + 1;
+  auto schedule = rivet::windows::state_scheduler(DispatcherQueue());
+  auto weak = get_weak();
+  auto ticket = projection_.begin("counter", next
+      ? rivet::StateProjection::Activity::writing
+      : rivet::StateProjection::Activity::refreshing);
   IncrementButton().IsEnabled(false);
-
+  auto completion = [schedule, weak, ticket](rivet_app::Result<std::int64_t> result) {
+    try {
+      auto value = result.get();
+      (void)schedule([weak, ticket, value] {
+        if (auto window = weak.get(); window && !window->closed_ &&
+            !window->state_stream_lost_) {
+          try {
+            window->projection_.complete(ticket, rivet::Value(value));
+            window->SetReadyUi();
+            window->RenderCounter();
+          } catch (std::exception const&) {
+            window->LoseStateStream();
+          }
+        }
+      });
+    } catch (std::exception const& e) {
+      auto message = std::string(e.what());
+      (void)schedule([weak, ticket, message = std::move(message)] {
+        if (auto window = weak.get(); window && !window->closed_ &&
+            !window->state_stream_lost_) {
+          window->projection_.abandon(ticket);
+          window->SetErrorUi(message);
+          window->RenderCounter();
+        }
+      });
+    }
+  };
   try {
     rivet_app::API api(*backend);
-    (void)api.set_counter_async(
-        next,
-        [dispatcher, weak](rivet_app::Result<std::int64_t> result) {
-          try {
-            auto const stored = result.get();
-            dispatcher.TryEnqueue([weak, stored] {
-              if (auto window = weak.get()) {
-                window->count_.store(stored, std::memory_order_relaxed);
-                std::wstring text = L"Count: ";
-                text += std::to_wstring(stored);
-                window->CountText().Text(winrt::hstring(text));
-                window->IncrementButton().IsEnabled(true);
-              }
-            });
-          } catch (std::exception const& e) {
-            auto message = std::string(e.what());
-            dispatcher.TryEnqueue([weak, message = std::move(message)] {
-              if (auto window = weak.get()) {
-                window->SetErrorUi(message);
-                window->IncrementButton().IsEnabled(true);
-              }
-            });
-          }
-        });
+    if (next) (void)api.set_counter_async(*next, completion);
+    else (void)api.get_counter_async(completion);
   } catch (std::exception const& e) {
+    projection_.abandon(ticket);
     SetErrorUi(e.what());
-    IncrementButton().IsEnabled(true);
+    RenderCounter();
   }
 }
 
 void MainWindow::SetReadyUi() {
   StatusBar().Severity(Microsoft::UI::Xaml::Controls::InfoBarSeverity::Success);
   StatusBar().Message(L"Embedded Racket CS is ready");
-  IncrementButton().IsEnabled(true);
 }
 
 void MainWindow::SetErrorUi(std::string const& message) {

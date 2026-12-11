@@ -26,6 +26,13 @@ Every desktop adapter exposes first-party open, save, and folder-selection dialo
 
 The adapters return local filesystem paths only. Windows uses the Common Item Dialog (`IFileOpenDialog` / `IFileSaveDialog`), macOS uses asynchronous `NSOpenPanel` / `NSSavePanel`, and Linux uses the GTK4 `GtkFileDialog` (GTK 4.10+), which delegates to the desktop portal when available. Linux reports a clear error if a provider returns a non-local resource instead of pretending its URI is a filesystem path.
 
+Application-initiated cancellation is supported by the merged macOS and Linux adapters:
+
+- macOS: cancel the Swift task awaiting `RivetFileDialogs.openFiles` or `saveFile`. Pre-cancelled tasks return no selection; the panel is cancelled on the main actor and a late AppKit completion cannot resume the continuation twice.
+- Linux: use the overload with a caller-owned `GCancellable*`. GTK retains the token while the operation is pending; cancellation reports no selection and an empty error string. Completion is delivered on the owning GTK main context (a pre-cancelled request may complete inline).
+
+Cancellation does not imply rollback of a filesystem operation, a strict real-time deadline, or automatic cancellation when a parent window is destroyed. Keep UI ownership and shutdown ordering explicit. The corresponding Windows cancellation API is under review in PR #528; the existing synchronous API remains supported.
+
 ## Windows
 
 `platform/windows/system` uses first-party Win32 surfaces:

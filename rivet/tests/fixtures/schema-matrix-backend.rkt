@@ -70,6 +70,8 @@
 ;; and enums in every generated desktop client.
 (define-enum AccessLevel (viewer editor owner))
 
+(define-state access-state : AccessLevel (AccessLevel 'viewer))
+
 (define-record MatrixUser
   ([id : Int64]
    [name : String]

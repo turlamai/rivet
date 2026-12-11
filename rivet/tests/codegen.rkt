@@ -6,9 +6,38 @@
          racket/list
          racket/path
          racket/string
+         (prefix-in keel: keel)
+         "../../rivet-cli/codegen/type-graph.rkt"
+         "../../rivet-cli/codegen/swift.rkt"
          "../../rivet-cli/codegen.rkt"
          "../../rivet-cli/project.rkt"
          "../../rivet-cli/scaffold.rkt")
+
+(test-case "codec graph rejects recursive record dependencies before expansion"
+  (define node
+    (keel:schema-record 'Node
+                        (list (keel:schema-field 'children
+                                                 (keel:list-type (keel:reference-type 'Node))))))
+  (parameterize ([current-records (list node)])
+    (check-exn #rx"recursive Rivet Record/type dependency"
+               (lambda () (all-types '() '() '() (list node) '())))))
+
+(test-case "codec graph rejects helper collisions independently of native names"
+  (define a (keel:schema-record 'Foo-Bar (list (keel:schema-field 'value keel:Int64))))
+  (define b (keel:schema-record 'Foo_Bar (list (keel:schema-field 'value keel:Int64))))
+  (parameterize ([current-records (list a b)])
+    (check-exn #rx"generated codec helper name collision"
+               (lambda () (all-types '() '() '() (list a b) '())))))
+
+(test-case "codec graph preserves dependency order and deduplicates shared types"
+  (define leaf (keel:schema-record 'Leaf (list (keel:schema-field 'value keel:Int64))))
+  (define root
+    (keel:schema-record 'Root
+                        (list (keel:schema-field 'first (keel:reference-type 'Leaf))
+                              (keel:schema-field 'rest (keel:list-type (keel:reference-type 'Leaf))))))
+  (parameterize ([current-records (list root leaf)])
+    (check-equal? (all-types '() '() '() (list root leaf) '())
+                  '(Int64 Leaf (List Leaf) Root))))
 
 (define temp-root (make-temporary-file "rivet-codegen-~a" 'directory))
 
@@ -146,6 +175,79 @@ RKT
     (check-equal? (length (first schema)) 4)
     (check-equal? (length (second schema)) 1)
     (check-equal? (length (third schema)) 1)
+
+    ;; The opt-in UI surface reuses generated codecs without changing
+    ;; the default output consumed by released SwiftPM clients.
+    (define (render-swift state-keys?)
+      (parameterize ([current-records (fourth schema)]
+                     [current-enums (fifth schema)])
+        (generate-swift (first schema) (third schema) (second schema)
+                        (fourth schema) (fifth schema) '()
+                        "backend" "start" "Demo" "1.0.0" 1
+                        "dev.rivet.demo" "stable"
+                        #:state-keys? state-keys?)))
+    (define default-swift (render-swift #f))
+    (define ui-swift (render-swift #t))
+    (check-false (string-contains? default-swift "public enum RivetStates"))
+    (check-true (string-contains? ui-swift "#if canImport(RivetUI)"))
+    (check-true (string-contains? ui-swift "public enum RivetStates"))
+    (check-true (string-contains? ui-swift "public static let counter = RivetStateKey<Int64>(\"counter\""))
+    (check-true (string-contains? ui-swift "encode: { encode_Int64($0) }, decode: { try decode_Int64($0) }"))
+    (check-true (string-contains? ui-swift "public func get_counter()"))
+    (check-true (string-contains? ui-swift "public func set_counter("))
+
+    ;; Exercise the same project-level switch used by the CLI and freshness gate.
+    (define enabled-project
+      (rivet-project project-root
+                     (hash-set (rivet-project-config project) 'swift-state-keys #t)))
+    (define swift-output-path
+      (project-path project "macos-host" "Sources" "RivetHost" "GeneratedBackend.swift"))
+    (define original-swift-output (file->string swift-output-path))
+    (check-false (project-swift-state-keys? project))
+    (check-true (project-swift-state-keys? enabled-project))
+    (check-equal? (hash-ref (check-generated-clients enabled-project) 'stale)
+                  (list swift-output-path))
+    (void (generate-clients! enabled-project))
+    (check-true (string-contains? (file->string swift-output-path) "public enum RivetStates"))
+    (check-true (hash-ref (check-report->json (check-generated-clients enabled-project)) 'fresh?))
+    (check-equal? (hash-ref (check-generated-clients project) 'stale)
+                  (list swift-output-path))
+    (void (generate-clients! project))
+    (check-equal? (file->string swift-output-path) original-swift-output)
+    (define invalid-project
+      (rivet-project project-root
+                     (hash-set (rivet-project-config project) 'swift-state-keys "true")))
+    (check-exn exn:fail:contract?
+               (lambda () (project-swift-state-keys? invalid-project)))
+
+    ;; C++ opt-in changes only the existing Windows/Linux client headers.
+    (define cpp-project
+      (rivet-project (rivet-project-root project)
+                     (hash-set (rivet-project-config project) 'cpp-state-keys #t)))
+    (define cpp-paths
+      (list (project-path project "windows" "GeneratedBackend.hpp")
+            (project-path project "linux" "GeneratedBackend.hpp")))
+    (define original-cpp (map file->string cpp-paths))
+    (check-false (project-cpp-state-keys? project))
+    (check-true (project-cpp-state-keys? cpp-project))
+    (check-equal? (hash-ref (check-generated-clients cpp-project) 'stale) cpp-paths)
+    (void (generate-clients! cpp-project))
+    (for ([path (in-list cpp-paths)])
+      (define generated (file->string path))
+      (check-true (string-contains? generated "#include \"rivet/state_key.hpp\""))
+      (check-true (string-contains? generated "rivet::StateKey<std::int64_t> state_key_counter()"))
+      (check-true (string-contains? generated "{\"counter\", detail::encode_Int64, detail::decode_Int64}"))
+      (check-true (string-contains? generated "get_counter_async("))
+      (check-true (string-contains? generated "set_counter_async(")))
+    (check-true (hash-ref (check-report->json (check-generated-clients cpp-project)) 'fresh?))
+    (check-equal? (hash-ref (check-generated-clients project) 'stale) cpp-paths)
+    (void (generate-clients! project))
+    (check-equal? (map file->string cpp-paths) original-cpp)
+    (check-exn exn:fail:contract?
+               (lambda ()
+                 (project-cpp-state-keys?
+                  (rivet-project (rivet-project-root project)
+                                 (hash-set (rivet-project-config project) 'cpp-state-keys "true")))))
 
     ;; Release freshness gate (issue #245): a fresh regeneration matches the
     ;; tree; a hand-edited generated file or a stale version stamp is reported
@@ -671,6 +773,105 @@ RKT
      )
     (check-exn #rx"native API name collision"
                (lambda () (generate-clients! project)))
+
+    ;; Bounded-wait temporaries and the backend member must not be shadowed
+    ;; by user-defined RPC arguments.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (probe [rivet-timeout : Int64] [rivet-done : Int64]
+                   [rivet-future : Int64] [rivet-id : Int64]
+                   [backend_ : Int64] : Int64)
+  (+ rivet-timeout rivet-done rivet-future rivet-id backend_))
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (void (generate-clients! project))
+    (define reserved-cpp (file->string windows-header))
+    (for ([name (in-list '("rivet_rivet_timeout" "rivet_rivet_done"
+                          "rivet_rivet_future" "rivet_rivet_id" "rivet_backend_"))])
+      (check-true (string-contains? reserved-cpp (string-append "std::int64_t " name)))
+      (check-true (string-contains? reserved-cpp (string-append "detail::encode_Int64(" name ")"))))
+
+    ;; C++17/20 hard keywords must be normalized before source emission.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (concept [int : Int64] [requires : Int64] [nullptr : Int64] : Int64)
+  (+ int requires nullptr))
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (void (generate-clients! project))
+    (define keyword-cpp20 (file->string windows-header))
+    (check-true (string-contains? keyword-cpp20 "rivet_concept(std::int64_t rivet_int, std::int64_t rivet_requires, std::int64_t rivet_nullptr)"))
+
+    ;; Generated namespace types and event payload types cannot collide.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-record Result ([value : Int64]))
+(define-rpc (echo-result [value : Result] : Result) value)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (check-exn #rx"C[+][+] schema types native API name collision"
+               (lambda () (generate-clients! project)))
+
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-record ProgressEvent ([value : Int64]))
+(define-event progress : Int64)
+(define-rpc (echo-progress [value : ProgressEvent] : ProgressEvent) value)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (check-exn #rx"C[+][+] schema types native API name collision"
+               (lambda () (generate-clients! project)))
+
+    ;; A parameter named client must not shadow the transport receiver.
+    (write-backend!
+     project-root
+     #<<RKT
+#lang racket/base
+(require rivet/backend)
+(provide start)
+(define-rpc (echo-client [client : String] : String) client)
+(define (start in-fd out-fd)
+  (serve-fds in-fd out-fd))
+RKT
+     )
+    (call-with-output-file (build-path project-root "rivet.rktd")
+      #:exists 'truncate/replace
+      (lambda (out) (write (hash-set base-config 'device-rpcs '(echo-client)) out)))
+    (void (generate-clients! (load-project project-root)))
+    (define receiver-swift
+      (file->string (build-path project-root "macos-host" "Sources" "RivetHost" "GeneratedBackend.swift")))
+    (define receiver-kotlin (file->string kotlin-generated))
+    (check-true (string-contains? receiver-swift "self.client.call("))
+    (check-true (string-contains? receiver-swift "func echo_client(client: String)"))
+    (check-true (string-contains? receiver-kotlin "this.client.call("))
+    (check-true (string-contains? receiver-kotlin "fun echo_client(client: String)"))
+    (call-with-output-file (build-path project-root "rivet.rktd")
+      #:exists 'truncate/replace
+      (lambda (out) (write (hash-set base-config 'device-rpcs '()) out)))
 
     ;; Event case names are normalized too and need the same collision safety.
     (write-backend!

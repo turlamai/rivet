@@ -201,67 +201,67 @@ public struct RivetAPI: Sendable {
     }
 
     public func create_task(title: String, notes: String) async throws -> RivetTypes.BoardTask {
-        let rivetResult = try await client.call("create-task", arguments: [encode_String(title), encode_String(notes)])
+        let rivetResult = try await self.client.call("create-task", arguments: [encode_String(title), encode_String(notes)])
         return try decode_BoardTask(rivetResult)
     }
     public func delete_task(id: Int64) async throws -> Bool {
-        let rivetResult = try await client.call("delete-task", arguments: [encode_Int64(id)])
+        let rivetResult = try await self.client.call("delete-task", arguments: [encode_Int64(id)])
         return try decode_Bool(rivetResult)
     }
     public func generate_demo_tasks(count: Int64) async throws -> [RivetTypes.BoardTask] {
-        let rivetResult = try await client.call("generate-demo-tasks", arguments: [encode_Int64(count)])
+        let rivetResult = try await self.client.call("generate-demo-tasks", arguments: [encode_Int64(count)])
         return try decode__List_BoardTask_(rivetResult)
     }
     public func get_task(id: Int64) async throws -> RivetTypes.BoardTask? {
-        let rivetResult = try await client.call("get-task", arguments: [encode_Int64(id)])
+        let rivetResult = try await self.client.call("get-task", arguments: [encode_Int64(id)])
         return try decode__Optional_BoardTask_(rivetResult)
     }
     public func list_tasks() async throws -> [RivetTypes.BoardTask] {
-        let rivetResult = try await client.call("list-tasks", arguments: [])
+        let rivetResult = try await self.client.call("list-tasks", arguments: [])
         return try decode__List_BoardTask_(rivetResult)
     }
     public func reload_sample_tasks() async throws -> [RivetTypes.BoardTask] {
-        let rivetResult = try await client.call("reload-sample-tasks", arguments: [])
+        let rivetResult = try await self.client.call("reload-sample-tasks", arguments: [])
         return try decode__List_BoardTask_(rivetResult)
     }
     public func select_task(id: Int64) async throws -> RivetTypes.BoardTask? {
-        let rivetResult = try await client.call("select-task", arguments: [encode_Int64(id)])
+        let rivetResult = try await self.client.call("select-task", arguments: [encode_Int64(id)])
         return try decode__Optional_BoardTask_(rivetResult)
     }
     public func timing_decoration() async throws -> [RivetTypes.TimingThreshold] {
-        let rivetResult = try await client.call("timing-decoration", arguments: [])
+        let rivetResult = try await self.client.call("timing-decoration", arguments: [])
         return try decode__List_TimingThreshold_(rivetResult)
     }
     public func timing_is_running() async throws -> Bool {
-        let rivetResult = try await client.call("timing-is-running", arguments: [])
+        let rivetResult = try await self.client.call("timing-is-running", arguments: [])
         return try decode_Bool(rivetResult)
     }
     public func timing_markers_all() async throws -> [RivetTypes.TimingMarker] {
-        let rivetResult = try await client.call("timing-markers-all", arguments: [])
+        let rivetResult = try await self.client.call("timing-markers-all", arguments: [])
         return try decode__List_TimingMarker_(rivetResult)
     }
     public func timing_series_specs() async throws -> [RivetTypes.TimingSeries] {
-        let rivetResult = try await client.call("timing-series-specs", arguments: [])
+        let rivetResult = try await self.client.call("timing-series-specs", arguments: [])
         return try decode__List_TimingSeries_(rivetResult)
     }
     public func timing_set_window(span_ms: Int64) async throws -> Bool {
-        let rivetResult = try await client.call("timing-set-window", arguments: [encode_Int64(span_ms)])
+        let rivetResult = try await self.client.call("timing-set-window", arguments: [encode_Int64(span_ms)])
         return try decode_Bool(rivetResult)
     }
     public func timing_start() async throws -> Bool {
-        let rivetResult = try await client.call("timing-start", arguments: [])
+        let rivetResult = try await self.client.call("timing-start", arguments: [])
         return try decode_Bool(rivetResult)
     }
     public func timing_stop() async throws -> Bool {
-        let rivetResult = try await client.call("timing-stop", arguments: [])
+        let rivetResult = try await self.client.call("timing-stop", arguments: [])
         return try decode_Bool(rivetResult)
     }
     public func timing_window(series_id: String) async throws -> RivetTypes.TimingWindow {
-        let rivetResult = try await client.call("timing-window", arguments: [encode_String(series_id)])
+        let rivetResult = try await self.client.call("timing-window", arguments: [encode_String(series_id)])
         return try decode_TimingWindow(rivetResult)
     }
     public func update_task(id: Int64, title: String, notes: String, status: RivetTypes.TaskStatus) async throws -> RivetTypes.BoardTask {
-        let rivetResult = try await client.call("update-task", arguments: [encode_Int64(id), encode_String(title), encode_String(notes), encode_TaskStatus(status)])
+        let rivetResult = try await self.client.call("update-task", arguments: [encode_Int64(id), encode_String(title), encode_String(notes), encode_TaskStatus(status)])
         return try decode_BoardTask(rivetResult)
     }
 

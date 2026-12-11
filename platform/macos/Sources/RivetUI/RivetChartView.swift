@@ -86,58 +86,59 @@ public struct RivetChartView: View {
 
         let unit = model.specs.first?.unit ?? ""
         let newest = model.seriesData.values.compactMap(\.newestTs).max() ?? 0
-        let tLeft = newest - model.spanNs
+        let (tLeft, overflow) = newest.subtractingReportingOverflow(model.spanNs)
+        let left = overflow ? Int64.min : tLeft
 
-        var (vMin, vMax) = visibleValueRange()
+        var (vMin, vMax) = visibleValueRange(left: left)
+        if vMin > vMax { swap(&vMin, &vMax) }
         if vMin == vMax {
-            vMin -= 1
-            vMax += 1
+            if vMin > Int64.min { vMin -= 1 }
+            if vMax < Int64.max { vMax += 1 }
         }
 
+        let valueSpan = max(Self.integerDistance(vMax, from: vMin), 1)
         func x(_ t: Int64) -> Double {
-            plot.left + Double(t - tLeft) / Double(max(model.spanNs, 1)) * plot.width
+            plot.left + Self.integerDistance(t, from: left) / Double(max(model.spanNs, 1)) * plot.width
         }
         func y(_ v: Int64) -> Double {
-            plot.top + (1.0 - Double(v - vMin) / Double(max(vMax - vMin, 1))) * plot.height
+            plot.top + (1.0 - Self.integerDistance(v, from: vMin) / valueSpan) * plot.height
         }
 
         let gridColor = foreground.opacity(0.18)
         let dimColor = foreground.opacity(0.6)
 
         // Value grid with labels.
-        let vStep = Self.niceStep(Double(vMax - vMin) / 2.618)
-        var v = (Double(vMin) / vStep).rounded(.up) * vStep
-        while v <= Double(vMax) + vStep * 0.001 {
-            let yy = y(Int64(v))
+        let vStep = Self.niceStep(valueSpan / 2.618)
+        for v in Self.gridTicks(lower: Double(vMin), upper: Double(vMax), step: vStep) {
+            // Double(Int64.max) rounds to 2^63; never trap converting a tick.
+            guard let tick = Self.integerTick(v) else { continue }
+            let yy = y(tick)
             if yy >= plot.top, yy <= plot.top + plot.height {
                 var path = Path()
                 path.move(to: CGPoint(x: plot.left, y: yy))
                 path.addLine(to: CGPoint(x: plot.left + plot.width, y: yy))
                 context.stroke(path, with: .color(gridColor), lineWidth: 1)
                 context.draw(
-                    Text(Self.format(Int64(v), unit: unit))
+                    Text(Self.format(tick, unit: unit))
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundColor(.secondary),
                     at: CGPoint(x: plot.left - 6, y: yy),
                     anchor: .trailing
                 )
             }
-            v += vStep
         }
 
-        // Time grid labeled as negative offsets from "now".
+        // Work in relative ages, not absolute epoch timestamps: a Double
+        // cannot represent adjacent nanoseconds near Int64.max.
         let tStep = Self.niceStep(Double(model.spanNs) / 2.618)
-        var t = (Double(tLeft) / tStep).rounded(.up) * tStep
-        while t <= Double(newest) + tStep * 0.001 {
-            let xx = x(Int64(t))
+        for age in Self.gridTicks(lower: 0, upper: Double(model.spanNs), step: tStep) {
+            let xx = plot.left + (1 - age / Double(model.spanNs)) * plot.width
             var path = Path()
             path.move(to: CGPoint(x: xx, y: plot.top))
             path.addLine(to: CGPoint(x: xx, y: plot.top + plot.height))
             context.stroke(path, with: .color(gridColor), lineWidth: 1)
-            // Round to the grid step so labels stay anchored (-20s, -10s)
-            // instead of drifting with the sample clock.
-            let age = Int64(((Double(newest) - t) / tStep).rounded() * tStep)
-            let label = age == 0 ? "now" : "-" + Self.formatDuration(age)
+            guard let ageNs = Self.integerTick(age) else { continue }
+            let label = ageNs == 0 ? "now" : "-" + Self.formatDuration(ageNs)
             context.draw(
                 Text(label)
                     .font(.system(size: 10).monospacedDigit())
@@ -145,7 +146,6 @@ public struct RivetChartView: View {
                 at: CGPoint(x: xx + 3, y: plot.top + plot.height + 8),
                 anchor: .leading
             )
-            t += tStep
         }
 
         context.clip(to: Path(CGRect(x: plot.left, y: plot.top, width: plot.width, height: plot.height)))
@@ -171,7 +171,7 @@ public struct RivetChartView: View {
         }
 
         // Markers.
-        for marker in model.markers where marker.tsNs >= tLeft && marker.tsNs <= newest {
+        for marker in model.markers where marker.tsNs >= left && marker.tsNs <= newest {
             let xx = x(marker.tsNs)
             var path = Path()
             path.move(to: CGPoint(x: xx, y: plot.top))
@@ -188,10 +188,11 @@ public struct RivetChartView: View {
         // Polylines with cursor dots.
         for spec in model.specs {
             guard let series = model.seriesData[spec.id], !series.samples.isEmpty else { continue }
-            let start = series.windowStart(spanNs: model.spanNs)
+            let start = series.lowerBoundNs(left)
             var polyline = Path()
             var penDown = false
-            for index in start..<series.samples.count where series.samples[index].tsNs >= tLeft {
+            let budget = Int(min(max(plot.width, 1), 16_384))
+            for index in RivetChartDecimation.indices(series.samples[start...], buckets: budget) {
                 let point = CGPoint(x: x(series.samples[index].tsNs), y: y(series.samples[index].value))
                 if !penDown {
                     polyline.move(to: point)
@@ -205,12 +206,25 @@ public struct RivetChartView: View {
                                style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
             }
 
-            if let hover = hoverPoint {
-                let cursorT = tLeft + Int64((hover.x - plot.left) / plot.width * Double(model.spanNs))
-                let visible = series.samples[start...]
-                guard let pick = visible.min(by: {
-                    abs($0.tsNs - cursorT) < abs($1.tsNs - cursorT)
-                }) else { continue }
+            if let hover = hoverPoint, hover.x >= plot.left, hover.x <= plot.left + plot.width {
+                guard start < series.samples.count else { continue }
+                var low = start
+                var high = series.samples.count
+                while low < high {
+                    let mid = low + (high - low) / 2
+                    if x(series.samples[mid].tsNs) < hover.x {
+                        low = mid + 1
+                    } else {
+                        high = mid
+                    }
+                }
+                var index = min(low, series.samples.count - 1)
+                if index > start &&
+                    abs(x(series.samples[index - 1].tsNs) - hover.x) <=
+                    abs(x(series.samples[index].tsNs) - hover.x) {
+                    index -= 1
+                }
+                let pick = series.samples[index]
                 let dot = CGRect(x: x(pick.tsNs) - 3.5, y: y(pick.value) - 3.5, width: 7, height: 7)
                 context.fill(Path(ellipseIn: dot), with: .color(Color(hex: spec.color)))
             }
@@ -225,7 +239,7 @@ public struct RivetChartView: View {
         }
     }
 
-    private func visibleValueRange() -> (Int64, Int64) {
+    private func visibleValueRange(left: Int64) -> (Int64, Int64) {
         if !model.autoScale {
             return (model.yMin, model.yMax)
         }
@@ -234,7 +248,7 @@ public struct RivetChartView: View {
         var have = false
         for spec in model.specs {
             guard let series = model.seriesData[spec.id] else { continue }
-            let start = series.windowStart(spanNs: model.spanNs)
+            let start = series.lowerBoundNs(left)
             for index in start..<series.samples.count {
                 let value = series.samples[index].value
                 if !have {
@@ -296,8 +310,35 @@ public struct RivetChartView: View {
         return "\(ns)ns"
     }
 
+    // Exact integer subtraction for nearby samples; use a floating
+    // difference only when the signed subtraction cannot fit.
+    static func integerDistance(_ value: Int64, from origin: Int64) -> Double {
+        let (delta, overflow) = value.subtractingReportingOverflow(origin)
+        return overflow ? Double(value) - Double(origin) : Double(delta)
+    }
+
+    static func integerTick(_ value: Double) -> Int64? {
+        Int64(exactly: value.rounded(.towardZero))
+    }
+
+    static func gridTicks(lower: Double, upper: Double, step: Double) -> [Double] {
+        guard lower.isFinite, upper.isFinite, step.isFinite, step > 0, lower <= upper else {
+            return []
+        }
+        var tick = (lower / step).rounded(.up) * step
+        var ticks: [Double] = []
+        // Bound work even if rounding stalls at a large absolute value.
+        while tick.isFinite, tick <= upper, ticks.count < 128 {
+            ticks.append(tick)
+            let next = tick + step
+            guard next > tick else { break }
+            tick = next
+        }
+        return ticks
+    }
+
     static func niceStep(_ raw: Double) -> Double {
-        guard raw > 0 else { return 1 }
+        guard raw.isFinite, raw > 0 else { return 1 }
         let exponent = Foundation.log10(raw).rounded(.down)
         let fraction = raw / pow(10, exponent)
         let nice: Double

@@ -96,11 +96,17 @@ struct GlobalShortcuts::Impl final
   guint create_subscription = 0;
   guint bind_subscription = 0;
   guint activation_subscription = 0;
+  guint closed_subscription = 0;
+  guint owner_watch = 0;
   bool bind_started = false;
   bool create_finished = false;
   bool bind_finished = false;
+  bool bound = false;
+  std::unordered_set<std::string> bound_ids;
   bool closing = false;
   std::string session_handle;
+  std::string create_request;
+  std::string bind_request;
   std::vector<GlobalShortcutSpec> shortcuts;
   std::string parent_window;
   BindHandler completion;
@@ -124,13 +130,62 @@ struct GlobalShortcuts::Impl final
     }
   }
 
-  void close() {
+  void close_request(std::string& path) {
+    if (bus && !path.empty()) {
+      g_dbus_connection_call(bus, kPortalName, path.c_str(),
+                             kRequestInterface, "Close", nullptr, nullptr,
+                             G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr,
+                             nullptr);
+      path.clear();
+    }
+  }
+
+  void stop_watch() {
+    if (owner_watch) {
+      g_bus_unwatch_name(owner_watch);
+      owner_watch = 0;
+    }
+  }
+
+  void invalidate(char const* reason) {
     if (closing) return;
-    closing = true;
+    // A lost session is terminal for this single-bind controller.
+    bound = false;
+    bound_ids.clear();
+    session_handle.clear();
+    create_request.clear();
+    bind_request.clear();
     g_cancellable_cancel(cancellable);
     unsubscribe(create_subscription);
     unsubscribe(bind_subscription);
     unsubscribe(activation_subscription);
+    unsubscribe(closed_subscription);
+    stop_watch();
+    if (completion) finish({GlobalShortcutBindStatus::failed, {}, reason});
+  }
+
+  static void owner_vanished(GDBusConnection*, gchar const*, gpointer data) {
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    impl->invalidate("GlobalShortcuts portal owner disappeared");
+  }
+
+  static void session_closed(GDBusConnection*, gchar const*, gchar const*,
+                             gchar const*, gchar const*, GVariant*, gpointer data) {
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    impl->invalidate("GlobalShortcuts portal session closed");
+  }
+
+  void close() {
+    if (closing) return;
+    closing = true;
+    stop_watch();
+    unsubscribe(closed_subscription);
+    g_cancellable_cancel(cancellable);
+    unsubscribe(create_subscription);
+    unsubscribe(bind_subscription);
+    unsubscribe(activation_subscription);
+    close_request(create_request);
+    close_request(bind_request);
     if (bus && !session_handle.empty()) {
       g_dbus_connection_call(bus, kPortalName, session_handle.c_str(),
                              kSessionInterface, "Close", nullptr, nullptr,
@@ -138,6 +193,8 @@ struct GlobalShortcuts::Impl final
                              nullptr);
       session_handle.clear();
     }
+    bound = false;
+    bound_ids.clear();
     completion = nullptr;
     activation_handler = nullptr;
   }
@@ -145,8 +202,16 @@ struct GlobalShortcuts::Impl final
   void finish(GlobalShortcutBindResult result) {
     if (closing || !completion) return;
     BindHandler callback = std::move(completion);
-    if (result.status != GlobalShortcutBindStatus::bound) {
+    bound = result.status == GlobalShortcutBindStatus::bound;
+    if (!bound) {
+      stop_watch();
+      unsubscribe(closed_subscription);
+      bound_ids.clear();
+      unsubscribe(create_subscription);
+      unsubscribe(bind_subscription);
       unsubscribe(activation_subscription);
+      close_request(create_request);
+      close_request(bind_request);
       if (bus && !session_handle.empty()) {
         g_dbus_connection_call(bus, kPortalName, session_handle.c_str(),
                                kSessionInterface, "Close", nullptr, nullptr,
@@ -213,7 +278,10 @@ struct GlobalShortcuts::Impl final
       if (!detected.available) {
         call->impl->finish({GlobalShortcutBindStatus::unavailable, {},
                             detected.reason});
-      } else if (!call->impl->closing) {
+      } else if (!call->impl->closing && call->impl->completion) {
+        call->impl->owner_watch = g_bus_watch_name_on_connection(
+            call->impl->bus, kPortalName, G_BUS_NAME_WATCHER_FLAGS_NONE,
+            nullptr, &Impl::owner_vanished, call->impl.get(), nullptr);
         call->impl->start_create_session();
       }
       return;
@@ -238,7 +306,8 @@ struct GlobalShortcuts::Impl final
   void start_create_session() {
     std::string const handle_token = next_token();
     std::string const session_token = next_token();
-    std::string const path = request_path(bus, handle_token);
+    create_request = request_path(bus, handle_token);
+    std::string const& path = create_request;
     create_subscription = g_dbus_connection_signal_subscribe(
         bus, kPortalName, kRequestInterface, "Response", path.c_str(), nullptr,
         G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE, &Impl::session_created, this,
@@ -261,9 +330,10 @@ struct GlobalShortcuts::Impl final
   static void session_created(GDBusConnection*, gchar const*, gchar const*,
                               gchar const*, gchar const*, GVariant* parameters,
                               gpointer data) {
-    Impl* impl = static_cast<Impl*>(data);
-    if (impl->closing) return;
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    if (impl->closing || !impl->completion) return;
     impl->create_finished = true;
+    impl->create_request.clear();
     impl->unsubscribe(impl->create_subscription);
 
     guint32 response = 2;
@@ -279,22 +349,28 @@ struct GlobalShortcuts::Impl final
         g_variant_lookup(results, "session_handle", "&s", &handle) && handle;
     if (found) impl->session_handle = handle;
     g_variant_unref(results);
-    if (!found || impl->session_handle.empty()) {
+    if (!found || !g_variant_is_object_path(impl->session_handle.c_str())) {
+      impl->session_handle.clear();
       impl->finish({GlobalShortcutBindStatus::failed, {},
-                    "global shortcut portal returned no session handle"});
+                    "global shortcut portal returned no valid session handle"});
       return;
     }
 
+    impl->closed_subscription = g_dbus_connection_signal_subscribe(
+        impl->bus, kPortalName, kSessionInterface, "Closed",
+        impl->session_handle.c_str(), nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+        &Impl::session_closed, impl.get(), nullptr);
     impl->activation_subscription = g_dbus_connection_signal_subscribe(
         impl->bus, kPortalName, kGlobalShortcutsInterface, "Activated",
         kPortalPath, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
-        &Impl::shortcut_activated, impl, nullptr);
+        &Impl::shortcut_activated, impl.get(), nullptr);
     impl->start_bind_shortcuts();
   }
 
   void start_bind_shortcuts() {
     std::string const handle_token = next_token();
-    std::string const path = request_path(bus, handle_token);
+    bind_request = request_path(bus, handle_token);
+    std::string const& path = bind_request;
     bind_subscription = g_dbus_connection_signal_subscribe(
         bus, kPortalName, kRequestInterface, "Response", path.c_str(), nullptr,
         G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE, &Impl::shortcuts_bound, this,
@@ -335,9 +411,10 @@ struct GlobalShortcuts::Impl final
   static void shortcuts_bound(GDBusConnection*, gchar const*, gchar const*,
                               gchar const*, gchar const*, GVariant* parameters,
                               gpointer data) {
-    Impl* impl = static_cast<Impl*>(data);
-    if (impl->closing) return;
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    if (impl->closing || !impl->completion) return;
     impl->bind_finished = true;
+    impl->bind_request.clear();
     impl->unsubscribe(impl->bind_subscription);
 
     guint32 response = 2;
@@ -373,29 +450,34 @@ struct GlobalShortcuts::Impl final
       g_variant_unref(properties);
     }
     g_variant_unref(values);
+    for (auto const& binding : bindings) {
+      impl->bound_ids.insert(binding.id);
+    }
     impl->finish({GlobalShortcutBindStatus::bound, std::move(bindings), {}});
   }
 
   static void shortcut_activated(GDBusConnection*, gchar const*, gchar const*,
                                  gchar const*, gchar const*,
                                  GVariant* parameters, gpointer data) {
-    Impl* impl = static_cast<Impl*>(data);
-    if (impl->closing || !impl->activation_handler) return;
+    auto impl = static_cast<Impl*>(data)->shared_from_this();
+    if (impl->closing || !impl->bound || !impl->activation_handler) return;
+    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(osta{sv})"))) return;
     gchar const* session = nullptr;
     gchar const* shortcut_id = nullptr;
     guint64 timestamp = 0;
     GVariant* options = nullptr;
     g_variant_get(parameters, "(&o&st@a{sv})", &session, &shortcut_id,
                   &timestamp, &options);
-    if (!session || impl->session_handle != session) {
+    if (!session || impl->session_handle != session || !shortcut_id ||
+        impl->bound_ids.find(shortcut_id) == impl->bound_ids.end()) {
       g_variant_unref(options);
       return;
     }
     gchar const* token = "";
     g_variant_lookup(options, "activation_token", "&s", &token);
     try {
-      impl->activation_handler(shortcut_id ? shortcut_id : "", timestamp,
-                               token ? token : "");
+      auto handler = impl->activation_handler;
+      handler(shortcut_id, timestamp, token ? token : "");
     } catch (...) {
       // A host callback must not unwind through GLib's C signal dispatcher.
     }

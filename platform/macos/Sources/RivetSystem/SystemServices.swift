@@ -199,7 +199,9 @@ public final class RivetMenuBarController: NSObject {
     }
 
     public func install(title: String, items: [RivetMenuItem]) {
-        installStatusItem { button in
+        installStatusItem(length: NSStatusItem.variableLength) { button in
+            button.image = nil
+            button.imagePosition = .noImage
             button.title = title
         }
         rebuild(items: items)
@@ -208,11 +210,26 @@ public final class RivetMenuBarController: NSObject {
     /// Template image in place of a text title; rendered as a template so it
     /// follows the menu bar's light/dark appearance.
     public func install(icon: NSImage, items: [RivetMenuItem]) {
-        icon.isTemplate = true
-        installStatusItem { button in
+        // An icon-only item occupies one system-standard square, independent
+        // of menu contents or the current template image's intrinsic width.
+        installStatusItem(length: NSStatusItem.squareLength) { button in
+            button.title = ""
+            button.imagePosition = .imageOnly
+            icon.isTemplate = true
             button.image = icon
         }
         rebuild(items: items)
+    }
+
+    /// Replace the image without recreating the status item or menu. The
+    /// square slot stays stable across idle, notification and focus glyphs.
+    public func setIcon(_ icon: NSImage) {
+        guard let item, let button = item.button else { return }
+        icon.isTemplate = true
+        item.length = NSStatusItem.squareLength
+        button.title = ""
+        button.imagePosition = .imageOnly
+        button.image = icon
     }
 
     /// Replace every menu entry in place (labels, handlers, separators),
@@ -275,11 +292,11 @@ public final class RivetMenuBarController: NSObject {
 
     // MARK: internals
 
-    private func installStatusItem(_ configure: (NSStatusBarButton) -> Void) {
+    private func installStatusItem(length: CGFloat, _ configure: (NSStatusBarButton) -> Void) {
         if let existing = item {
             NSStatusBar.system.removeStatusItem(existing)
         }
-        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let statusItem = NSStatusBar.system.statusItem(withLength: length)
         if let button = statusItem.button {
             configure(button)
             button.toolTip = currentToolTip

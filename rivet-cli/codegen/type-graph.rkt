@@ -109,26 +109,34 @@
   (reverse result))
 
 (define (all-types rpcs events states records enums)
-  (define raw
+  ;; Order the roots directly. Expanding nested-types before cycle detection
+  ;; can recurse indefinitely on a recursive record graph and repeats work
+  ;; for each shared dependency.
+  (define roots
     (append
      (append*
       (for/list ([info (in-list rpcs)])
-        (append*
-         (map nested-types
-              (append (schema-rpc-arg-types info)
-                      (list (schema-rpc-result-type info)))))))
-     (append*
-      (for/list ([event (in-list events)])
-        (nested-types (schema-event-type event))))
-     (append*
-      (for/list ([state (in-list states)])
-        (nested-types (schema-state-type state))))
-     (append*
-      (for/list ([record (in-list records)])
-        (nested-types (schema-record-name record))))
-     (for/list ([enum (in-list enums)])
-       (schema-enum-name enum))))
-  (order-types (remove-duplicates raw equal?)))
+        (append (schema-rpc-arg-types info)
+                (list (schema-rpc-result-type info)))))
+     (map schema-event-type events)
+     (map schema-state-type states)
+     (map schema-record-name records)
+     (map schema-enum-name enums)))
+  (define ordered (order-types roots))
+  ;; The encoder/decoder helper namespace uses type-key, not native-id.
+  ;; Distinct schema types can otherwise emit the same helper signature.
+  (define keys (make-hash))
+  (for ([type (in-list ordered)])
+    (define key (type-key type))
+    (define previous (hash-ref keys key #f))
+    (when previous
+      (raise-arguments-error 'generate-clients!
+                             "generated codec helper name collision"
+                             "helper key" key
+                             "first type" previous
+                             "second type" type))
+    (hash-set! keys key type))
+  ordered)
 
 (define (order-records records)
   (define ordered-types

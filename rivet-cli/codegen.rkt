@@ -88,20 +88,23 @@
                        (parameterize ([current-swift-codable-types codable-types])
                          (generate-swift rpcs events states records enums device-rpcs
                                          module-name entry-name display-name version build
-                                         identifier release-channel))))
+                                         identifier release-channel
+                                         #:state-keys? (project-swift-state-keys? project)))))
            '())
        (if (directory-exists? windows-host)
            (list (cons (project-path project "windows" "GeneratedBackend.hpp")
                        (generate-cpp rpcs events states records enums
                                      module-name entry-name display-name version build
-                                     identifier release-channel "rivet::windows")))
+                                     identifier release-channel "rivet::windows"
+                                     #:state-keys? (project-cpp-state-keys? project))))
            '())
        pairs-with-kotlin
        (if (directory-exists? linux-host)
            (list (cons (build-path linux-host "GeneratedBackend.hpp")
                        (generate-cpp rpcs events states records enums
                                      module-name entry-name display-name version build
-                                     identifier release-channel "rivet::linux_runtime")))
+                                     identifier release-channel "rivet::linux_runtime"
+                                     #:state-keys? (project-cpp-state-keys? project))))
            '()))))
   (cons outputs (list rpcs states events records enums)))
 
