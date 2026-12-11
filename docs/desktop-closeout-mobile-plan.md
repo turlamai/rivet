@@ -238,6 +238,8 @@ changed.
 
 ## Next implementation handoff
 
+**Standalone iOS generated client (2026-12-02, draft):** emit the local typed Swift client from the actual product schema whenever `ios-host/` exists, omitting device transport extensions. The scaffold regression requires product identity, the starter `notify` RPC, and no recreation of removed hosts. Starting main `36954cb1f19cf28bd0fb7b53696d81db5a55365e`; central policy `8b71c9934aafd577b409d16a739defd23e4ecfab`. Exact-head CI and complete generated-product simulator build remain required; no device or Store claim.
+
 **Windows registered URI acceptance test (Draft, 2026-11-16):** build a
 CI-only Taskboard MSI that registers the `rivet-taskboard-ci` protocol
 scheme, without adding that scheme to the checked-in product configuration.

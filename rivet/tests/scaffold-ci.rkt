@@ -8,6 +8,8 @@
          racket/path
          racket/string
          "../../rivet-cli/doctor.rkt"
+         "../../rivet-cli/codegen.rkt"
+         "../../rivet-cli/project.rkt"
          "../../rivet-cli/scaffold.rkt")
 
 (define root (make-temporary-file "rivet-scaffold-ci-~a" 'directory))
@@ -87,6 +89,19 @@
       (check-true (string-contains? linux-host part)
                   (format "generated Linux host must retain activation path: ~a"
                           part)))
+
+    ;; iOS must regenerate the actual product contract instead of retaining
+    ;; the framework fixture's static identity and reduced RPC set.
+    (define ios-client (build-path project "ios-host" "Sources" "RivetHost"
+                                   "GeneratedBackend.swift"))
+    (generate-clients! (load-project project))
+    (define ios-text (file->string ios-client))
+    (check-true (string-contains? ios-text "CiDemo"))
+    (check-true (string-contains? ios-text "func notify("))
+    (check-false (string-contains? ios-text "import RivetDevice"))
+    (delete-directory/files (build-path project "ios-host"))
+    (generate-clients! (load-project project))
+    (check-false (directory-exists? (build-path project "ios-host")))
 
     ;; A generated project must prove behavior, not only compile.
     (define smoke (build-path project "tests" "smoke.rkt"))
