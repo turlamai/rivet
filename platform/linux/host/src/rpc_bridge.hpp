@@ -11,12 +11,12 @@
 
 #include <exception>
 #include <functional>
-#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
 
 #include "GeneratedBackend.hpp"
+#include "state_scheduler.hpp"
 
 namespace rivet_app {
 
@@ -53,19 +53,12 @@ Unpacked<T> unpack(Result<T> result) {
   return flat;
 }
 
-// Runs work on the GTK main loop. The closure is heap-allocated on the
-// calling (reader) thread and freed on the main thread no matter which
-// GSource callback result the invocation produces.
+// Share the state relay's deferred dispatcher: GLib owns the closure until
+// source destruction, even when the main loop never invokes it.
 inline void post_to_main(std::function<void()> work) {
-  auto* pending = new std::function<void()>(std::move(work));
-  g_idle_add(
-      +[](gpointer user_data) -> gint {
-        std::unique_ptr<std::function<void()>> work(
-            static_cast<std::function<void()>*>(user_data));
-        (*work)();
-        return G_SOURCE_REMOVE;
-      },
-      pending);
+  auto schedule = rivet::linux_runtime::state_scheduler(g_main_context_default());
+  if (!schedule(std::move(work)))
+    g_warning("Rivet could not enqueue a UI callback");
 }
 
 }  // namespace rivet_app
