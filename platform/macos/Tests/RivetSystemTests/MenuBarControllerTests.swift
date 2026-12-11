@@ -76,3 +76,31 @@ import Testing
     #expect(controller.menuForTesting === installedMenu)
     #expect(controller.buttonForTesting?.action == nil)
 }
+
+@MainActor
+@Test func iconReplacementPreservesStatusButtonMenuAndClickMode() {
+    let controller = RivetMenuBarController()
+    let first = NSImage(size: NSSize(width: 18, height: 18))
+    let second = NSImage(size: NSSize(width: 18, height: 18))
+    var clicks = 0
+    controller.install(icon: first, items: [.action(label: "Show", identifier: "show", handler: {})])
+    defer { controller.remove() }
+    let button = controller.buttonForTesting
+    let menu = controller.menuForTesting
+    controller.setToolTip("stable")
+    controller.setIcon(second)
+    #expect(controller.buttonForTesting === button)
+    #expect(controller.menuForTesting === menu)
+    #expect(button?.image === second)
+    #expect(second.isTemplate)
+    #expect(button?.toolTip == "stable")
+    #expect(button?.imagePosition == .imageOnly)
+    controller.setClickAction { clicks += 1 }
+    controller.setIcon(first)
+    #expect(controller.buttonForTesting === button)
+    #expect(controller.menuForTesting == nil)
+    if let button, let action = button.action { _ = button.target?.perform(action, with: button) }
+    #expect(clicks == 1)
+    controller.setClickAction(nil)
+    #expect(controller.menuForTesting === menu)
+}
