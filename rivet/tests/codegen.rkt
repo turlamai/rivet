@@ -220,6 +220,35 @@ RKT
     (check-exn exn:fail:contract?
                (lambda () (project-swift-state-keys? invalid-project)))
 
+    ;; C++ opt-in changes only the existing Windows/Linux client headers.
+    (define cpp-project
+      (rivet-project (rivet-project-root project)
+                     (hash-set (rivet-project-config project) 'cpp-state-keys #t)))
+    (define cpp-paths
+      (list (project-path project "windows" "GeneratedBackend.hpp")
+            (project-path project "linux" "GeneratedBackend.hpp")))
+    (define original-cpp (map file->string cpp-paths))
+    (check-false (project-cpp-state-keys? project))
+    (check-true (project-cpp-state-keys? cpp-project))
+    (check-equal? (hash-ref (check-generated-clients cpp-project) 'stale) cpp-paths)
+    (void (generate-clients! cpp-project))
+    (for ([path (in-list cpp-paths)])
+      (define generated (file->string path))
+      (check-true (string-contains? generated "#include \"rivet/state_key.hpp\""))
+      (check-true (string-contains? generated "rivet::StateKey<std::int64_t> state_key_counter()"))
+      (check-true (string-contains? generated "{\"counter\", detail::encode_Int64, detail::decode_Int64}"))
+      (check-true (string-contains? generated "get_counter_async("))
+      (check-true (string-contains? generated "set_counter_async(")))
+    (check-true (hash-ref (check-report->json (check-generated-clients cpp-project)) 'fresh?))
+    (check-equal? (hash-ref (check-generated-clients project) 'stale) cpp-paths)
+    (void (generate-clients! project))
+    (check-equal? (map file->string cpp-paths) original-cpp)
+    (check-exn exn:fail:contract?
+               (lambda ()
+                 (project-cpp-state-keys?
+                  (rivet-project (rivet-project-root project)
+                                 (hash-set (rivet-project-config project) 'cpp-state-keys "true")))))
+
     ;; Release freshness gate (issue #245): a fresh regeneration matches the
     ;; tree; a hand-edited generated file or a stale version stamp is reported
     ;; as stale, and a deleted file as missing. Running the writer repairs it
