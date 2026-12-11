@@ -4,6 +4,8 @@
 
 #include <glib.h>
 
+#include <exception>
+
 namespace rivet::linux_runtime {
 
 // Use an idle source, not g_main_context_invoke(), which can invoke inline.
@@ -19,7 +21,13 @@ inline StateEventRelay::Scheduler state_scheduler(GMainContext* context) {
     g_source_set_callback(
         source.get(),
         +[](gpointer data) -> gboolean {
-          (*static_cast<StateEventRelay::Task*>(data))();
+          try {
+            (*static_cast<StateEventRelay::Task*>(data))();
+          } catch (std::exception const& error) {
+            g_warning("Rivet UI callback failed: %s", error.what());
+          } catch (...) {
+            g_warning("Rivet UI callback failed with an unknown exception");
+          }
           return G_SOURCE_REMOVE;
         },
         pending.release(),
