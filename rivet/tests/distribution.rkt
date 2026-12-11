@@ -418,6 +418,35 @@
                  (recover-install-plan! mismatched-plan journal-path)))
     (check-true (file-exists? journal-path))
 
+    ;; Invalid journal contents must never invoke the recovery callbacks
+    ;; or erase evidence, even when the leading record matches the plan.
+    (define original-record (call-with-input-file journal-path read-json))
+    (define (replace-record! record [trailing ""])
+      (call-with-output-file journal-path
+        #:exists 'truncate/replace
+        (lambda (out)
+          (write-json record out)
+          (newline out)
+          (display trailing out))))
+    (replace-record! original-record "{}")
+    (check-exn #rx"malformed"
+               (lambda ()
+                 (recover-install-plan! interrupted-plan journal-path)))
+    (check-false recovery-rolled-back?)
+    (check-true (file-exists? journal-path))
+    (replace-record! (hash-set original-record 'phase "unknown-phase"))
+    (check-exn #rx"does not match the plan"
+               (lambda ()
+                 (recover-install-plan! interrupted-plan journal-path)))
+    (check-false recovery-rolled-back?)
+    (check-true (file-exists? journal-path))
+    (replace-record! (hash-set original-record 'phase 123))
+    (check-exn #rx"does not match the plan"
+               (lambda ()
+                 (recover-install-plan! interrupted-plan journal-path)))
+    (check-false recovery-rolled-back?)
+    (check-true (file-exists? journal-path))
+    (replace-record! original-record "\n  \n")
     (check-equal? (recover-install-plan! interrupted-plan journal-path)
                   'rolled-back)
     (check-true recovery-rolled-back?)
@@ -509,6 +538,43 @@
     (check-equal? commits 2)
     (check-false (file-exists? journal-path)))
   (lambda () (delete-directory/files commit-root)))
+
+;; An exception after irreversible commit cleanup must not invoke rollback.
+(define commit-error-root (make-temporary-file "rivet-commit-error-~a" 'directory))
+(dynamic-wind
+  void
+  (lambda ()
+    (define journal (build-path commit-error-root "transaction.json"))
+    (define backup (build-path commit-error-root "backup"))
+    (define rollbacks 0)
+    (define commits 0)
+    (call-with-output-file backup (lambda (out) (display "old" out)))
+    (define plan
+      (make-install-plan
+       (update-candidate sample-manifest sample-artifact)
+       (build-path commit-error-root "download.msi")
+       #:backup-path backup
+       #:install void
+       #:rollback (lambda () (set! rollbacks (add1 rollbacks)))))
+    (define (commit)
+      (set! commits (add1 commits))
+      (when (file-exists? backup) (delete-file backup))
+      (when (= commits 1) (error 'commit "injected cleanup failure")))
+    (check-exn #rx"injected cleanup failure"
+               (lambda ()
+                 (execute-install-plan! plan #:journal-path journal
+                                        #:commit commit)))
+    (check-equal? rollbacks 0)
+    (check-false (file-exists? backup))
+    (check-equal?
+     (hash-ref (call-with-input-file journal read-json) 'phase)
+     "committing")
+    (check-equal? (recover-install-plan! plan journal #:commit commit)
+                  'committed)
+    (check-equal? commits 2)
+    (check-equal? rollbacks 0)
+    (check-false (file-exists? journal)))
+  (lambda () (delete-directory/files commit-error-root)))
 
 ;; download-update's private copy path streams the payload, enforces the byte
 ;; limit, and reports a useful zero-to-final sequence without flooding the
