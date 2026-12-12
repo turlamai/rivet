@@ -9,6 +9,7 @@
          racket/port
          racket/string
          (only-in waybill verify-artifact! receive-artifact!
+                  fetch-https-bytes call-with-transfer-retry
                   exn:fail:waybill:transfer? exn:fail:waybill:transfer-reason)
          "crypto.rkt"
          "manifest.rkt"
@@ -289,39 +290,34 @@
                                 update-fetch-connect-timeout-seconds]
                                #:idle-timeout-seconds
                                [idle-timeout-seconds
-                                update-fetch-idle-timeout-seconds])
+                                update-fetch-idle-timeout-seconds]
+                               #:trusted-ca-file [trusted-ca-file #f])
   (unless (and (string? manifest-url)
                (regexp-match? #px"^https://" manifest-url))
     (raise-argument-error 'fetch-update-manifest "HTTPS URL string" manifest-url))
-  (unless (and (real? connect-timeout-seconds) (> connect-timeout-seconds 0))
-    (raise-argument-error 'fetch-update-manifest "positive real?" connect-timeout-seconds))
-  (unless (and (real? idle-timeout-seconds) (> idle-timeout-seconds 0))
-    (raise-argument-error 'fetch-update-manifest "positive real?" idle-timeout-seconds))
-  (define (fetch-once)
-    (call-with-fetch-deadline
-     'fetch-update-manifest connect-timeout-seconds idle-timeout-seconds
-     (lambda ()
-       (call-with-update-response
-        'fetch-update-manifest manifest-url
-        (lambda (status headers body-in)
-          (define out (open-output-bytes))
-          (copy-limited! body-in out maximum-bytes
-                         #:who 'fetch-update-manifest
-                         #:stall-seconds idle-timeout-seconds)
-          (get-output-bytes out))))))
-  ;; Transient CDN failures (502/504 HTML, dropped connections) are the
-  ;; common case for release assets; retry the transport a few times before
-  ;; failing. Signature and manifest validation stay outside the retry loop
-  ;; so a verification failure is never masked by a retry.
+  (unless (exact-positive-integer? maximum-bytes)
+    (raise-argument-error 'fetch-update-manifest "exact-positive-integer?" maximum-bytes))
+  (for ([seconds (in-list (list connect-timeout-seconds idle-timeout-seconds))])
+    (unless (and (real? seconds) (positive? seconds) (< seconds +inf.0))
+      (raise-argument-error 'fetch-update-manifest "finite-positive-real?" seconds)))
+  (define total (+ connect-timeout-seconds idle-timeout-seconds))
+  (unless (< total +inf.0)
+    (raise-arguments-error 'fetch-update-manifest "combined deadline must be finite"))
+  ;; Waybill enforces HTTPS at every hop, hostname/certificate verification,
+  ;; byte/framing limits and bounded worker cleanup. Retry only classified
+  ;; transient transfer failures, never invalid signatures or feed contents.
   (define payload
-    (let loop ([attempt 1])
-      (with-handlers
-          ([exn:fail?
-            (lambda (error)
-              (if (< attempt 3)
-                  (begin (sleep (* 0.5 attempt)) (loop (add1 attempt)))
-                  (raise error)))])
-        (fetch-once))))
+    (call-with-transfer-retry
+     (lambda ()
+       (fetch-https-bytes manifest-url
+                          #:maximum-bytes maximum-bytes
+                          #:connect-timeout-seconds connect-timeout-seconds
+                          #:stall-timeout-seconds idle-timeout-seconds
+                          #:total-timeout-seconds total
+                          #:trusted-ca-file trusted-ca-file))
+     #:maximum-attempts 3
+     #:initial-delay-seconds 0.5
+     #:maximum-delay-seconds 2))
   (verify-signed-manifest (open-input-bytes payload)
                           public-key
                           #:key-id key-id
