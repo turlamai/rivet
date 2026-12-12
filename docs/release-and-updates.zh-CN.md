@@ -285,7 +285,9 @@ key id 之前失败关闭。生成模块有意停在“已验证下载”；安�
 运行时被拒绝，已发布版本正是这样在用户机器上失败的。`raco rivet doctor --release` 会按
 已安装 rivet 自己的契约扫描宿主源码，因此漂移会在 CI 失败：
 
-- `fetch-update-manifest` 接受 `#:key-id` `#:trusted-keys` `#:maximum-bytes` `#:connect-timeout-seconds` `#:idle-timeout-seconds` `#:trusted-ca-file`。字节上限必须是正的精确整数，超时必须是有限正数。可选 CA 文件仅作用于本次 TLS 信任，不关闭主机名校验。仅接受 HTTPS 重定向和 HTTP 200；每次尝试的总时限为连接与空闲时限之和，仅对 Waybill 判定的瞬态传输失败最多尝试三次（超过两秒的服务端重试等待不会被缩短）。签名或 key ID 校验失败不重试。HTTP 成功不代表清单已通过 Rivet 的认证。
+- `fetch-update-manifest` 接受 `#:key-id` `#:trusted-keys` `#:maximum-bytes` `#:connect-timeout-seconds` `#:idle-timeout-seconds` `#:trusted-ca-file`。
+
+  字节上限必须是正的精确整数，超时必须是有限正数。可选 CA 文件仅作用于本次 TLS 信任，不关闭主机名校验。仅接受 HTTPS 重定向和 HTTP 200；每次尝试的总时限为连接与空闲时限之和，仅对 Waybill 判定的瞬态传输失败最多尝试三次（超过两秒的服务端重试等待不会被缩短）。签名或 key ID 校验失败不重试。HTTP 成功不代表清单已通过 Rivet 的认证。
 - `select-update` 接受 `#:install-kind`。
 - `download-update` 接受 `#:on-progress` `#:progress-every` `#:stall-timeout-seconds` `#:total-timeout-seconds`。
 - `fetch-sibling-asset` 接受 `#:sha256` `#:maximum-bytes` `#:on-progress` `#:connect-timeout-seconds` `#:idle-timeout-seconds`。

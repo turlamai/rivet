@@ -1023,14 +1023,19 @@ rollout bucket, and maximum download size.
                                 [#:key-id key-id (or/c #f string?) #f]
                                 [#:trusted-keys trusted-keys (or/c #f (listof (cons/c string? bytes?))) #f]
                                 [#:maximum-bytes maximum-bytes exact-positive-integer? (* 1024 1024)]
-                                [#:connect-timeout-seconds connect-timeout-seconds (real-in 0.001 3600) 30]
-                                [#:idle-timeout-seconds idle-timeout-seconds (real-in 0.001 3600) 60])
+                                [#:connect-timeout-seconds connect-timeout-seconds real? 30]
+                                [#:idle-timeout-seconds idle-timeout-seconds real? 60]
+                                [#:trusted-ca-file trusted-ca-file (or/c #f path-string?) #f])
          update-manifest?]{
-Downloads a bounded manifest from HTTPS and verifies its Ed25519 signature.
-The blocking connect and the body read run inside a custodian-owned worker:
-a peer that never completes TLS or stops sending bytes raises a retryable
-error after the configured connect and idle deadlines instead of parking the
-caller.}
+Downloads a bounded manifest using Waybill's HTTPS transport, then verifies
+Rivet's original signed payload bytes and key-rotation policy. Only HTTPS
+redirects and HTTP 200 are accepted. Both timeouts must be finite positive
+numbers, and their sum is the total deadline for each attempt.
+The optional @racket[trusted-ca-file] scopes certificate trust to this
+request while retaining hostname verification. Up to three attempts are
+made for classified transient transfer failures; server retry delays
+greater than two seconds are not shortened. Signature and key-ID
+failures are never retried.}
 
 @defproc[(fetch-sibling-asset [url string?]
                               [destination path-string?]

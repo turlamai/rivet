@@ -308,7 +308,9 @@ runtime, which is exactly how shipped releases have failed on user machines.
 `raco rivet doctor --release` scans host source against the installed rivet's
 own contracts, so drift fails in CI instead:
 
-- `fetch-update-manifest` accepts `#:key-id` `#:trusted-keys` `#:maximum-bytes` `#:connect-timeout-seconds` `#:idle-timeout-seconds` `#:trusted-ca-file`. The byte limit must be a positive exact integer; timeouts must be finite and positive. The optional CA file scopes TLS trust to this request without disabling hostname verification. Only HTTPS redirects and HTTP 200 are accepted. The per-attempt total deadline is connect plus idle; at most three attempts are made for Waybill-classified transient failures (server retry delays above two seconds are not shortened). Signature and key-ID rejection are never retried. A successful HTTP response is not trusted as a manifest until Rivet verifies it.
+- `fetch-update-manifest` accepts `#:key-id` `#:trusted-keys` `#:maximum-bytes` `#:connect-timeout-seconds` `#:idle-timeout-seconds` `#:trusted-ca-file`.
+
+  The byte limit must be a positive exact integer; timeouts must be finite and positive. The optional CA file scopes TLS trust to this request without disabling hostname verification. Only HTTPS redirects and HTTP 200 are accepted. The per-attempt total deadline is connect plus idle; at most three attempts are made for Waybill-classified transient failures (server retry delays above two seconds are not shortened). Signature and key-ID rejection are never retried. A successful HTTP response is not trusted as a manifest until Rivet verifies it.
 - `select-update` accepts `#:install-kind`.
 - `download-update` accepts `#:on-progress` `#:progress-every` `#:stall-timeout-seconds` `#:total-timeout-seconds`.
 - `fetch-sibling-asset` accepts `#:sha256` `#:maximum-bytes` `#:on-progress` `#:connect-timeout-seconds` `#:idle-timeout-seconds`.
