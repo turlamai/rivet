@@ -535,7 +535,6 @@
         (when (and staging (directory-exists? staging))
           (delete-directory/files staging))))))
 
-
 (define (make-install-plan candidate downloaded-path
                            #:backup-path [backup-path #f]
                            #:install install
