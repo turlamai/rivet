@@ -70,7 +70,8 @@ Rivet's active milestones remain owned by
 `docs/desktop-closeout-mobile-plan.md`; do not copy its queue into a family
 document.
 
-Rivet and Glaze share the transport-neutral contract package `keel`. Family
+Rivet and Glaze share the transport-neutral contract package `keel` and
+software-distribution primitives from `waybill`. Family
 packages are consumed only as published catalog packages, never vendored or
 copied, and every family dependency declares a `#:version` floor equal to
 the lowest version this suite actually covers; raise the floor in the same

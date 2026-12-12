@@ -222,7 +222,7 @@ openssl pkey -inform DER -in update-private.der -pubout -outform DER -out update
 ## 应用 API
 
 require `rivet/distribution`。`fetch-update-manifest` 在解析前校验，`select-update` 应用
-通道/版本/rollout/平台策略，`download-update` 执行限制和哈希。Linux 上把
+通道/版本/rollout/平台策略，`download-update` 将制品接收、大小和摘要校验委托给 Waybill 0.4.2 或更新版本，保留 Rivet 的传输及响应策略，响应关闭后才发布目标文件。清单和 sidecar 的传输仍由 Rivet 管理。Linux 上把
 `(current-install-kind)` 作为 `#:install-kind` 传入。这会检查可执行文件实际的 dpkg/rpm
 所有权，而不是假设 `/opt` 或 `/usr` 下每个二进制都由操作系统安装；复制到这些目录的便携
 应用仍保持便携。AppImage 的运行时环境仍然优先。包数据库所有权不可用时，检测器会保守地把

@@ -5,6 +5,7 @@
          json
          rackunit
          racket/file
+         racket/list
          racket/port
          racket/tcp
          "../../rivet/distribution.rkt"
@@ -323,6 +324,11 @@
        (struct-copy update-manifest sample-manifest [artifacts (list matching)])
        matching))
     (check-equal? (verify-update-artifact! candidate artifact-file) artifact-file)
+    (define wrong-digest (struct-copy update-artifact matching [sha256 (make-string 64 #\0)]))
+    (check-exn (lambda (e) (and (exn:fail:contract? e)
+                                (regexp-match? #rx"SHA-256 does not match" (exn-message e))
+                                (regexp-match? #rx"actual:" (exn-message e))))
+               (lambda () (verify-update-artifact! (update-candidate sample-manifest wrong-digest) artifact-file)))
     (call-with-output-file artifact-file #:exists 'append #:mode 'binary
       (lambda (out) (write-byte 0 out)))
     (check-exn #rx"size does not match"
@@ -708,6 +714,67 @@
     (lambda ()
       (tcp-close (cdr binding))
       (kill-thread server))))
+
+;; Exercise the public selected-artifact adapter over the existing loopback
+;; transport. The signed digest/size belong to the authenticated candidate;
+;; production feed readers still enforce their own URL/signature policy.
+(let ([root (make-temporary-file "rivet-waybill-adapter-~a" 'directory)])
+  (dynamic-wind
+    void
+    (lambda ()
+      (define dest (build-path root "download.bin"))
+      (define payload-file (build-path root "expected.bin"))
+      (display-to-file "test" payload-file)
+      (define digest (sha256-file/hex payload-file))
+      (define (exercise answer expected-failure
+                        #:progress-hook [progress-hook void]
+                        #:total [total #f])
+        (display-to-file "previous" dest #:exists 'replace)
+        (define before (directory-list root))
+        (define reports '())
+        (with-test-server
+         answer
+         (lambda (url)
+           (define artifact
+             (struct-copy update-artifact sample-artifact
+                          [url url] [size 4] [sha256 digest]))
+           (define candidate (update-candidate sample-manifest artifact))
+           (define (run)
+             (download-update windows-config candidate dest
+                              #:progress-every 2
+                              #:on-progress (lambda (n)
+                                              (set! reports (cons n reports))
+                                              (progress-hook n))
+                              #:stall-timeout-seconds 5
+                              #:total-timeout-seconds total))
+           (cond
+             [expected-failure
+              (check-exn expected-failure run)
+              (check-equal? (file->bytes dest) #"previous")]
+             [else
+              (check-equal? (run) dest)
+              (check-equal? (file->bytes dest) #"test")
+              (check-equal? (verify-update-artifact! candidate dest) dest)
+              (check-equal? (car reports) 4)
+              (check-equal? (last reports) 0)])))
+        (check-equal? (directory-list root) before))
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\ntest" #f)
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\nbad" #rx"size does not match")
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\ntest!" #rx"permitted byte limit")
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\nfail" #rx"SHA-256 does not match")
+      ;; A non-success response or HTML error never enters the body adapter.
+      (exercise #"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\noops" #rx"failed: HTTP 503"
+                #:progress-hook (lambda (_) (error 'probe "unexpected progress")))
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: text/html\r\nConnection: close\r\n\r\ntest" #rx"HTML error page"
+                #:progress-hook (lambda (_) (error 'probe "unexpected progress")))
+      ;; A caller callback exception must survive cleanup unchanged.
+      (define callback-failure
+        (exn:fail "caller callback failed" (current-continuation-marks)))
+      (exercise #"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\ntest"
+                (lambda (e) (eq? e callback-failure))
+                #:total 10
+                #:progress-hook (lambda (n) (when (positive? n) (raise callback-failure)))))
+    (lambda () (delete-directory/files root))))
 
 ;; A plain-text 503 must be rejected by status, before the body: the body
 ;; receiver must never run on a non-2xx answer.

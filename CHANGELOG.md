@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Require Waybill 0.4.2 from the public catalog and delegate selected-artifact streaming, signed-size/SHA-256 validation and private staging cleanup. Preserve Rivet's response policy, feed authentication, selection, progress API and post-close publication; map integrity failures to Rivet diagnostics. Full HTTPS transport, sidecar and manifest migration remain separate.
+
 - Reuse Keel 0.4 SemVer precedence (new minimum dependency), correcting numeric-like alphanumeric prerelease ordering while retaining Rivet channel policy, argument errors, JSON feeds and native installer handoff policy.
 
 ### Changed
